@@ -183,6 +183,12 @@ slider75:0<-12,12,0.1>-Comp Input Gain (dB)
 //   gmem[397..430]   bar/step counters, batch-write block
 //   gmem[1000+i]     sequencer mirror, i < 8192, copied from local SEQ_BASE
 //   gmem[960084]     READ ONLY -- harmony map's chord output
+//   gmem[960340..45] READ ONLY -- harmony map's pattern switch SCHEDULE, as
+//                    three (start beat, pattern) pairs: previous, current,
+//                    next. Beat -1 = no schedule, pattern 0 = no change.
+//                    Resolved against our own beat_position, never applied on
+//                    sight -- the two plugins render on different threads and
+//                    whichever is ahead varies with the project's PDC.
 //
 // Anything below is local and stays local. If you add a gmem address, declare
 // it in lms_core.jsfx-inc and run tools/gmem_audit.py.
@@ -294,6 +300,19 @@ PAT_DISPLAY_BAR = 920;  // 920-927: currently displayed bar (0-3), runtime only
 // Sequencer data (expanded for 64 max steps per pattern)
 SEQ_BASE      = 1000;    // 8 pat * 64 steps * 16 pads = 8192 (1000-9191)
 SUB_SEQ_BASE  = 9200;    // 8 pat * 64 steps * 16 pads * 3 subs = 24576 (9200-33775)
+
+// Per-pad coefficient cache, computed once per @block, read in @sample.
+// These live in the gap between SUB_SEQ_BASE (ends 33775) and PLOCK_LP_BASE.
+// @sample used to recompute all of this per pad PER SAMPLE -- up to ~123
+// pow/exp/sin/cos calls per sample -- for values that only change when a
+// slider or a parameter lock moves, i.e. at most once per step.
+PAD_C_RATE = 33800;      // 33800-33815: pitch rate (sample-rate corrected)
+PAD_C_VOL  = 33816;      // 33816-33831: pad volume
+PAD_C_PANL = 33832;      // 33832-33847: pan gain left
+PAD_C_PANR = 33848;      // 33848-33863: pan gain right
+PAD_C_LPA  = 33864;      // 33864-33879: LP one-pole coeff, -1 = filter off
+PAD_C_HPA  = 33880;      // 33880-33895: HP one-pole coeff, -1 = filter off
+
 PLOCK_LP_BASE = 34000;   // 8 pat * 64 steps * 16 pads = 8192 (34000-42191)
 PLOCK_HP_BASE = 42200;   // same = 8192 (42200-50391)
 TIE_BASE      = 50400;   // 8 pat * 64 steps * 16 pads = 8192 (50400-58591)
@@ -322,6 +341,13 @@ PAD_BUF_SIZE = 480000;
 // zeroed here. JSFX memory starts at 0 on first load. On subsequent @init
 // calls (sample rate change, undo, etc.), active voices survive uninterrupted.
 // Pattern data at SEQ_BASE is also preserved — @serialize handles persistence.
+
+// Force one sequencer->gmem mirror pass on the next @block. @init runs on load,
+// sample-rate change and undo, all of which can leave the manager's copy stale.
+seq_dirty = 1;
+
+// No Harmony Map section boundary known yet -- play against absolute transport.
+_hm_sec_beat = -1;
 
 // ---- Request memory for sample buffers ----
 freembuf(SAMPLE_BUF + NUM_PADS * PAD_BUF_SIZE);
@@ -789,6 +815,7 @@ function get_seq_addr(pattern, step, pad) (
 
 function set_seq_step(pattern, step, pad, vel) (
   get_seq_addr(pattern, step, pad)[] = vel;
+  seq_dirty = 1;
 );
 
 function get_seq_step(pattern, step, pad) (
@@ -799,6 +826,7 @@ function toggle_seq_step(pattern, step, pad) local(addr, val) (
   addr = get_seq_addr(pattern, step, pad);
   val = addr[];
   val > 0 ? addr[] = 0 : addr[] = 100;
+  seq_dirty = 1;
 );
 
 // ---- Step tie functions ----
@@ -1010,14 +1038,53 @@ function load_pad_from_pool(pad, pool_idx) local(handle, nch, sr, buf_offset, nu
 
 // ---- Harmony Map song mode: DrumBanger pattern switching ----
 // slider9 = Follow Harmony Map (user must enable manually)
+//
+// Harmony Map publishes a SCHEDULE -- "section starts at beat N, play pattern
+// P" -- rather than a bare "switch now". We resolve it against OUR OWN
+// beat_position, so the answer no longer depends on which of the two render
+// threads is further ahead. That skew is what made the switch land a beat off,
+// and it is load-dependent: it grows with the PDC of whatever else is loaded,
+// which is why the error changed sign between April and now.
+//
+// Both the current and the next boundary are published, and we take the LATEST
+// one our own transport has actually reached. If Harmony Map runs ahead of us
+// it has already moved to the next section while we are still rendering the
+// tail of this one -- we ignore that until our own beat catches up. If it runs
+// behind us, the "next" entry is the one we have passed and we use it
+// immediately. Either direction resolves to the same instant.
 _hm_pat_changed = 0;
 slider9 ? (
-  _hm_drum = gmem[960084];
-  _hm_drum > 0 && _hm_drum <= 8 && (_hm_drum - 1) != slider3 ? (
-    slider3 = _hm_drum - 1;
+  _hm_prv_b = gmem[960340];  _hm_prv_p = gmem[960341];
+  _hm_cur_b = gmem[960342];  _hm_cur_p = gmem[960343];
+  _hm_nxt_b = gmem[960344];  _hm_nxt_p = gmem[960345];
+
+  // Walk the three boundaries in time order and keep the last one our own
+  // transport has actually passed. The boundary is tracked separately from the
+  // pattern, because a section that does NOT change the pattern is still a
+  // boundary the phase should align to. Reset to -1 first, so turning song mode
+  // off falls straight back to absolute transport time.
+  _hm_sec_beat = -1; _hm_want = 0;
+
+  _hm_prv_b >= 0 && beat_position >= _hm_prv_b ? (
+    _hm_sec_beat = _hm_prv_b;
+    _hm_prv_p > 0 ? _hm_want = _hm_prv_p;
+  );
+  _hm_cur_b >= 0 && beat_position >= _hm_cur_b ? (
+    _hm_sec_beat = _hm_cur_b;
+    _hm_cur_p > 0 ? _hm_want = _hm_cur_p;
+  );
+  _hm_nxt_b >= 0 && beat_position >= _hm_nxt_b ? (
+    _hm_sec_beat = _hm_nxt_b;
+    _hm_nxt_p > 0 ? _hm_want = _hm_nxt_p;
+  );
+
+  _hm_want > 0 && _hm_want <= 8 && (_hm_want - 1) != slider3 ? (
+    slider3 = _hm_want - 1;
     sliderchange(slider3);
     _hm_pat_changed = 1;
   );
+) : (
+  _hm_sec_beat = -1;
 );
 
 // ---- MIDI root note (live update from slider) ----
@@ -1085,8 +1152,16 @@ total_pattern_steps = cur_pattern_bars * steps_per_bar;
 // Pattern spans multiple bars: total_beats = beats_per_measure * bar_count
 beats_per_measure > 0 ? (
   total_beats = beats_per_measure * cur_pattern_bars;
-  pattern_cycle = floor(beat_position / total_beats);
-  beat_in_pattern = beat_position - pattern_cycle * total_beats;
+  // When following a song, measure position from the SECTION start rather than
+  // from beat 0, so a pattern always enters on its step 0. Otherwise a section
+  // whose length is not a whole multiple of the pattern length drops the new
+  // pattern in mid-phase, which sounds like a lead-in from the previous one.
+  // _hm_sec_beat is the section boundary from Harmony Map's schedule, so it is
+  // a real musical position -- not a timestamp of when we happened to notice.
+  _bp = _hm_sec_beat >= 0 ? beat_position - _hm_sec_beat : beat_position;
+  _bp < 0 ? _bp = 0;
+  pattern_cycle = floor(_bp / total_beats);
+  beat_in_pattern = _bp - pattern_cycle * total_beats;
   raw_pos = beat_in_pattern * 4;  // fractional step position (0 to total_pattern_steps)
 
   // Swing: 8th-note shuffle — delay the off-beat 8th within each beat
@@ -1852,13 +1927,23 @@ loop(NUM_PADS,
   drone_p += 1;
 );
 
-// Copy all 8 patterns to gmem for Drone satellite access
+// Copy all 8 patterns to gmem so the manager can draw the step grid.
 // Layout: gmem[1000 + pattern*1024 + step*16 + pad]
 // (mirrors SEQ_BASE layout: pattern*1024 + step*16 + pad)
-gm_i = 0;
-loop(NUM_PATTERNS * MAX_STEPS * NUM_PADS,
-  gmem[1000 + gm_i] = SEQ_BASE[gm_i];
-  gm_i += 1;
+//
+// This is 8192 gmem writes. Doing it every block cost ~3.1M writes/sec at a
+// 128-sample buffer and ~6.1M/sec at 64 -- the per-block cost is fixed, so it
+// got WORSE the lower the latency, which is exactly backwards. It is gated on
+// a dirty flag now. The only reader is the manager's Lua defer loop at ~30 Hz;
+// a flag set by set_seq_step/toggle_seq_step lands the update within one block
+// of any edit, which is far faster than the manager can consume it anyway.
+seq_dirty ? (
+  gm_i = 0;
+  loop(NUM_PATTERNS * MAX_STEPS * NUM_PADS,
+    gmem[1000 + gm_i] = SEQ_BASE[gm_i];
+    gm_i += 1;
+  );
+  seq_dirty = 0;
 );
 
 // ---- Launchpad state feedback to gmem[300+] ----
@@ -1897,6 +1982,61 @@ gmem[398] = steps_per_bar;                       // steps per single bar
 gmem[399] = total_pattern_steps;                 // total steps in pattern
 gmem[412] = num_ch;                              // actual channel count (for manager debug)
 
+// ---- Per-pad coefficient cache ----
+// Must run at the very END of @block: parameter locks rewrite sliders 10/30/50/
+// 80/100 when the step advances (see the plock block above), so caching any
+// earlier would use last step's values. Everything here is constant across the
+// block; @sample just reads it.
+_cc = 0;
+loop(NUM_PADS,
+  // Pitch, corrected for the sample's own rate
+  _cc_rate = pow(2, slider(50 + _cc) / 12);
+  PAD_SRATE[_cc] > 0 ? _cc_rate *= PAD_SRATE[_cc] / srate;
+  PAD_C_RATE[_cc] = _cc_rate;
+
+  PAD_C_VOL[_cc] = slider(10 + _cc);
+
+  // Equal-power pan
+  _cc_pan = slider(30 + _cc);
+  PAD_C_PANL[_cc] = cos(($pi/4) * (_cc_pan + 1));
+  PAD_C_PANR[_cc] = sin(($pi/4) * (_cc_pan + 1));
+
+  // LP one-pole coefficient. -1 means bypassed, matching the old
+  // `lp_norm < 0.999` test.
+  _cc_lp = slider(80 + _cc);
+  _cc_lp < 0.999 ? (
+    PAD_C_LPA[_cc] = 1 - exp(-2 * $pi * (20 * pow(1000, _cc_lp)) / srate);
+  ) : (
+    PAD_C_LPA[_cc] = -1;
+  );
+
+  // HP one-pole coefficient. -1 means bypassed (`hp_norm > 0.001`).
+  _cc_hp = slider(100 + _cc);
+  _cc_hp > 0.001 ? (
+    PAD_C_HPA[_cc] = 1 - exp(-2 * $pi * (20 * pow(1000, _cc_hp)) / srate);
+  ) : (
+    PAD_C_HPA[_cc] = -1;
+  );
+
+  _cc += 1;
+);
+
+// ---- Output bus coefficient cache ----
+// Same story as the per-pad cache: these depend only on sliders 70-75.
+// `busc_` prefix rather than `bus_`/`bc_` to avoid colliding with the existing
+// bus_* filter state and with lms_core's `bc.` broadcast object.
+busc_sat_on = slider70 > 0;
+busc_sat_k  = (1 + (slider70 / 100) * 1.5) * $pi * 0.5;
+busc_sat_nm = 2 / $pi;
+
+busc_lp_a = slider73 < 0.999 ? 1 - exp(-2 * $pi * (20 * pow(1000, slider73)) / srate) : -1;
+busc_hp_a = slider74 > 0.001 ? 1 - exp(-2 * $pi * (20 * pow(1000, slider74)) / srate) : -1;
+
+busc_comp_on   = slider71 > 0;
+busc_in_gain   = 10 ^ (slider75 / 20);
+busc_makeup    = 10 ^ (slider72 / 20);
+busc_thresh_db = -6 - (slider71 / 100) * 40;
+
 // ============================================================
 // @SAMPLE — Audio generation (runs per sample)
 // ============================================================
@@ -1922,14 +2062,13 @@ loop(NUM_PADS,
     nch = PAD_NCH[p];
     buf_offset = SAMPLE_BUF + p * PAD_BUF_SIZE;
 
-    // Per-pad parameters (computed once for main voice + kill tail)
-    semitones = slider(50 + p);
-    pitch_rate = pow(2, semitones / 12);
-    PAD_SRATE[p] > 0 ? pitch_rate *= PAD_SRATE[p] / srate;
-    pad_vol = slider(10 + p);
-    pad_pan = slider(30 + p);
-    pan_l = cos(($pi/4) * (pad_pan + 1));
-    pan_r = sin(($pi/4) * (pad_pan + 1));
+    // Per-pad parameters — read from the @block cache. These are constant for
+    // the whole block; recomputing them per sample was the bulk of DrumBanger's
+    // CPU. Shared by the main voice and the kill tail.
+    pitch_rate = PAD_C_RATE[p];
+    pad_vol    = PAD_C_VOL[p];
+    pan_l      = PAD_C_PANL[p];
+    pan_r      = PAD_C_PANR[p];
 
     // ---- Main voice ----
     PAD_PLAYING[p] ? (
@@ -1964,10 +2103,8 @@ loop(NUM_PADS,
         sample_r *= PAD_VELOCITY[p];
 
         // ---- Per-pad LP filter (cascaded one-pole, 12dB/oct, stable) ----
-        lp_norm = slider(80 + p);
-        lp_norm < 0.999 ? (
-          lp_fc = 20 * pow(1000, lp_norm);
-          a_lp = 1 - exp(-2 * $pi * lp_fc / srate);
+        a_lp = PAD_C_LPA[p];
+        a_lp >= 0 ? (
           // Left: two cascaded stages
           FLT_LP_STATE[p*4]   += a_lp * (sample_l - FLT_LP_STATE[p*4]);
           FLT_LP_STATE[p*4+2] += a_lp * (FLT_LP_STATE[p*4] - FLT_LP_STATE[p*4+2]);
@@ -1983,10 +2120,8 @@ loop(NUM_PADS,
         );
 
         // ---- Per-pad HP filter (cascaded one-pole, 12dB/oct, stable) ----
-        hp_norm = slider(100 + p);
-        hp_norm > 0.001 ? (
-          hp_fc = 20 * pow(1000, hp_norm);
-          a_hp = 1 - exp(-2 * $pi * hp_fc / srate);
+        a_hp = PAD_C_HPA[p];
+        a_hp >= 0 ? (
           // Left: LP at HP freq, then subtract
           FLT_HP_STATE[p*4]   += a_hp * (sample_l - FLT_HP_STATE[p*4]);
           FLT_HP_STATE[p*4+2] += a_hp * (FLT_HP_STATE[p*4] - FLT_HP_STATE[p*4+2]);
@@ -2076,18 +2211,15 @@ loop(NUM_PADS,
 );
 
 // ---- OUTPUT BUS: Tape Saturation ----
-sat_drive = slider70 / 100;
-sat_drive > 0 ? (
-  sat_amt = sat_drive * 1.5;
-  out_l = (2 / $pi) * atan(out_l * (1 + sat_amt) * $pi * 0.5);
-  out_r = (2 / $pi) * atan(out_r * (1 + sat_amt) * $pi * 0.5);
+// atan stays (signal-dependent); the drive constant is cached in @block.
+busc_sat_on ? (
+  out_l = busc_sat_nm * atan(out_l * busc_sat_k);
+  out_r = busc_sat_nm * atan(out_r * busc_sat_k);
 );
 
 // ---- OUTPUT BUS: LP Filter (cascaded one-pole, 12dB/oct) ----
-bus_lp_norm = slider73;
-bus_lp_norm < 0.999 ? (
-  bus_lp_fc = 20 * pow(1000, bus_lp_norm);
-  a_bus_lp = 1 - exp(-2 * $pi * bus_lp_fc / srate);
+a_bus_lp = busc_lp_a;
+a_bus_lp >= 0 ? (
   bus_lp_l1 += a_bus_lp * (out_l - bus_lp_l1);
   bus_lp_l2 += a_bus_lp * (bus_lp_l1 - bus_lp_l2);
   out_l = bus_lp_l2;
@@ -2099,10 +2231,8 @@ bus_lp_norm < 0.999 ? (
 );
 
 // ---- OUTPUT BUS: HP Filter (cascaded one-pole, 12dB/oct) ----
-bus_hp_norm = slider74;
-bus_hp_norm > 0.001 ? (
-  bus_hp_fc = 20 * pow(1000, bus_hp_norm);
-  a_bus_hp = 1 - exp(-2 * $pi * bus_hp_fc / srate);
+a_bus_hp = busc_hp_a;
+a_bus_hp >= 0 ? (
   bus_hp_l1 += a_bus_hp * (out_l - bus_hp_l1);
   bus_hp_l2 += a_bus_hp * (bus_hp_l1 - bus_hp_l2);
   out_l -= bus_hp_l2;
@@ -2114,20 +2244,17 @@ bus_hp_norm > 0.001 ? (
 );
 
 // ---- OUTPUT BUS: LA-2A Optical Compressor ----
-comp_amount = slider71 / 100;
-comp_amount > 0 ? (
-  // Input gain
-  comp_input_gain = 10 ^ (slider75 / 20);
-  out_l *= comp_input_gain;
-  out_r *= comp_input_gain;
+busc_comp_on ? (
+  // Input gain (cached in @block)
+  out_l *= busc_in_gain;
+  out_r *= busc_in_gain;
 
   // Peak detection (stereo linked)
   det = max(abs(out_l), abs(out_r));
   det_db = det > 0.0000001 ? 20 * log10(det) : -140;
 
-  // Soft-knee threshold (scales with Peak Reduction knob)
-  thresh_db = -6 - comp_amount * 40;
-  over_db = det_db - thresh_db;
+  // Soft-knee threshold (scales with Peak Reduction knob, cached in @block)
+  over_db = det_db - busc_thresh_db;
 
   // Soft-knee gain computer (~3:1 ratio, LA-2A style)
   over_db > 0 ? (
@@ -2155,10 +2282,9 @@ comp_amount > 0 ? (
   out_l *= gr_lin;
   out_r *= gr_lin;
 
-  // Makeup gain
-  comp_gain = 10 ^ (slider72 / 20);
-  out_l *= comp_gain;
-  out_r *= comp_gain;
+  // Makeup gain (cached in @block)
+  out_l *= busc_makeup;
+  out_r *= busc_makeup;
 
   // Store GR for meter display
   comp_gr_display = opto_gr;
@@ -2167,7 +2293,7 @@ comp_amount > 0 ? (
 );
 
 // ---- OUTPUT BUS: DC Blocker ----
-sat_drive > 0 || comp_amount > 0 ? (
+busc_sat_on || busc_comp_on ? (
   dc_yl = out_l - dc_xl + dc_r * dc_yl; dc_xl = out_l; out_l = dc_yl;
   dc_yr = out_r - dc_xr + dc_r * dc_yr; dc_xr = out_r; out_r = dc_yr;
 );
@@ -4875,6 +5001,10 @@ notice_show ? (
 serial_version = 11;
 file_var(0, serial_version);
 // After file_var: serial_version = 10 when saving, = saved version when loading
+
+// Loading rewrites SEQ_BASE wholesale, so the manager's gmem copy is stale.
+// Harmless when saving -- it just costs one mirror pass on the next block.
+seq_dirty = 1;
 
 // ---- v6: expanded pattern data (8 pat * 64 steps * 16 pads = 8192) ----
 serial_version >= 6 ? (

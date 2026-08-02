@@ -121,6 +121,12 @@ COND_SEQ       = 960240;  // song sequence mirror (64)
 // enough to reach entry 26 was feeding gmem[960330], where 9 means factory
 // reset. Given its own space now, clear of both.
 COND_SEQ_DRUM  = 960500;  // song sequence drum mirror (64)
+// DrumBanger switch schedule (6): prev/cur/next as (start beat, pattern).
+// Placed at 340 in the clear stretch between the song command bus (330-333)
+// and the drum mirror (500) -- 160 cells of headroom either side, chosen with
+// the two collisions documented above in mind rather than squeezed into the
+// leftovers below 100, where the manager's command bus starts at +90.
+G_HM_SCHED     = 960340;
 G_HM_CONN      = 960600;  // connection map mirror: count, source chord, 24 x 4
 COND_OCT       = 960310;  // song part octave mirror (16)
 // 16 x 80 = 1280 cells, which does not fit in what is left of G_HARMONY_BUS
@@ -171,6 +177,12 @@ undo_redo_count = 0; // how many redos available
 
 // Song mode runtime (reset on play)
 song_mod_key = 0; song_mod_mode = 0; song_mod_vel = 0; song_mod_arp = 0; song_mod_oct = 0;
+
+// DrumBanger switch schedule. -1 = no schedule, so a DrumBanger that reads the
+// bus before our first @block sees "nothing scheduled" rather than beat 0.
+hm_sec_prv_beat = -1; hm_sec_prv_drum = 0;
+hm_sec_cur_beat = -1; hm_sec_cur_drum = 0;
+hm_sec_nxt_beat = -1; hm_sec_nxt_drum = 0;
 
 // State
 notes_on_count = 0;
@@ -837,8 +849,10 @@ _song_mode_eff = (song_seq_len > 0 && song_num_parts > 0);
 
 // Song mode: build flat sequence from parts + repeats, map beat_position
 _song_mode_eff && transport_playing && song_seq_len > 0 ? (
-  // Flush working copy to bank so all patterns read from one consistent source
-  pat_save(current_pat);
+  // The working copy is already flushed to the bank by the unconditional
+  // pat_save() in the broadcast section above, and nothing between there and
+  // here touches CHORD_*. Calling it again cost a second 1,441-element copy
+  // every block for nothing.
 
   // Build expanded sequence: walk SONG_SEQ, expand repeats
   // NOTE: all vars here use _b prefix to avoid collision with @gfx globals
@@ -889,6 +903,46 @@ _song_mode_eff && transport_playing && song_seq_len > 0 ? (
     song_mod_vel = SONG_PARTS[_smp_base + 6];
     song_mod_arp = SONG_PARTS[_smp_base + 7];
     song_mod_oct = SONG_PART_OCT[song_cur_part_idx];
+
+    // ---- DrumBanger switch SCHEDULE (see the broadcast below) ----
+    // We publish the beat a section starts on, not merely "switch now". The two
+    // plugins run on different tracks and therefore different render threads,
+    // each one ahead of the audible position by its own PDC. A bare "switch
+    // now" is read at whatever position the OTHER plugin happens to be
+    // rendering, which is why the change landed a beat off -- and why the error
+    // flipped sign between April and now as the project's plugin load changed.
+    // A beat number means the same instant to both of us, because both read it
+    // from REAPER's transport.
+    //
+    // THREE boundaries are published -- previous, current and next. Two is not
+    // enough: when we run AHEAD of DrumBanger we have already advanced to the
+    // next section while DrumBanger is still rendering the previous one, and
+    // neither "current" nor "next" then covers where it actually is. Publishing
+    // the previous boundary as well covers skew in both directions.
+    hm_sec_cur_beat = _sng_cycle * _sng_total + SONG_SEQ_CUM[_sng_idx];
+    hm_sec_cur_drum = SONG_SEQ_DRUM[song_cur_src];
+
+    _sng_nxt = _sng_idx + 1;
+    _sng_nxt >= _sng_len ? (
+      // Last section: the next boundary is the top of the following pass
+      hm_sec_nxt_beat = (_sng_cycle + 1) * _sng_total;
+      hm_sec_nxt_drum = SONG_SEQ_DRUM[SONG_SEQ_SRC[0]];
+    ) : (
+      hm_sec_nxt_beat = _sng_cycle * _sng_total + SONG_SEQ_CUM[_sng_nxt];
+      hm_sec_nxt_drum = SONG_SEQ_DRUM[SONG_SEQ_SRC[_sng_nxt]];
+    );
+
+    _sng_prv = _sng_idx - 1;
+    _sng_prv < 0 ? (
+      // Wrap back into the previous pass through the song
+      hm_sec_prv_beat = (_sng_cycle - 1) * _sng_total + SONG_SEQ_CUM[_sng_len - 1];
+      hm_sec_prv_drum = SONG_SEQ_DRUM[SONG_SEQ_SRC[_sng_len - 1]];
+      // First pass: nothing precedes the start of the song
+      hm_sec_prv_beat < 0 ? (hm_sec_prv_beat = -1; hm_sec_prv_drum = 0;);
+    ) : (
+      hm_sec_prv_beat = _sng_cycle * _sng_total + SONG_SEQ_CUM[_sng_prv];
+      hm_sec_prv_drum = SONG_SEQ_DRUM[SONG_SEQ_SRC[_sng_prv]];
+    );
   ) : (
     song_cur_seq = -1; song_cur_src = -1;
     arr_cur_pat = -1;
@@ -896,12 +950,18 @@ _song_mode_eff && transport_playing && song_seq_len > 0 ? (
     play_beat = beat_position;
     song_mod_key = 0; song_mod_mode = 0; song_mod_vel = 0; song_mod_arp = 0; song_mod_oct = 0;
     song_mod_arp = 0; song_mod_oct = 0;
+    hm_sec_prv_beat = -1; hm_sec_prv_drum = 0;
+    hm_sec_cur_beat = -1; hm_sec_cur_drum = 0;
+    hm_sec_nxt_beat = -1; hm_sec_nxt_drum = 0;
   );
 ) : (
   // No song mode: simple playback from current pattern
   arr_seq_ok = 1;
   play_beat = beat_position;
   arr_cur_pat = -1;
+  hm_sec_prv_beat = -1; hm_sec_prv_drum = 0;
+  hm_sec_cur_beat = -1; hm_sec_cur_drum = 0;
+  hm_sec_nxt_beat = -1; hm_sec_nxt_drum = 0;
 );
 
 // No auto-switch: working copy stays on user's editing pattern.
@@ -1395,7 +1455,21 @@ gmem[G_HARMONY_BUS + 81] = _song_mode_eff && song_cur_seq >= 0 ? song_cur_part_i
 gmem[G_HARMONY_BUS + 82] = song_mod_key;
 gmem[G_HARMONY_BUS + 83] = song_mod_mode;
 // DrumBanger pattern for current sequence position (0=no change, 1-8=pattern)
+// Kept for backward compatibility; the scheduled form below is authoritative.
 gmem[G_HARMONY_BUS + 84] = _song_mode_eff && song_cur_src >= 0 ? SONG_SEQ_DRUM[song_cur_src] : 0;
+
+// ---- DrumBanger switch schedule (G_HM_SCHED, 6 cells) ----
+// "Section X starts at beat N" rather than "switch now". An absolute beat means
+// the same instant on both render threads no matter which one is further ahead,
+// which a bare "switch now" does not.
+// Layout: prev(beat,pat) cur(beat,pat) next(beat,pat).
+// A beat of -1 means "no schedule"; a pattern of 0 means "no change".
+gmem[G_HM_SCHED + 0] = _song_mode_eff ? hm_sec_prv_beat : -1;
+gmem[G_HM_SCHED + 1] = _song_mode_eff ? hm_sec_prv_drum : 0;
+gmem[G_HM_SCHED + 2] = _song_mode_eff ? hm_sec_cur_beat : -1;
+gmem[G_HM_SCHED + 3] = _song_mode_eff ? hm_sec_cur_drum : 0;
+gmem[G_HM_SCHED + 4] = _song_mode_eff ? hm_sec_nxt_beat : -1;
+gmem[G_HM_SCHED + 5] = _song_mode_eff ? hm_sec_nxt_drum : 0;
 
 // Preview chord (triggered from @gfx click) — always uses working copy
 preview_chord_dirty ? (
