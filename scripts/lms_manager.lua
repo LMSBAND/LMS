@@ -568,6 +568,8 @@ local function read_drumbanger_state()
       playing = r.gmem_read(120 + p),
       volume = r.gmem_read(365 + p),
       pan = r.gmem_read(381 + p),
+      subdiv = r.gmem_read(320 + p),
+      seq_subdiv = r.gmem_read(340 + p),
     }
   end
 end
@@ -1932,6 +1934,41 @@ local KITS = (function()
   local NPADS = 16
   local M
 
+  local function scan_pool_dir(base, rel, results)
+    local dir = rel == "" and base or (base .. "/" .. rel)
+    local i = 0
+    while true do
+      local f = r.EnumerateFiles(dir, i)
+      if not f then break end
+      if f:lower():match("%.wav$") then
+        results[#results + 1] = rel == "" and f or (rel .. "/" .. f)
+      end
+      i = i + 1
+    end
+    local d = 0
+    while true do
+      local sub = r.EnumerateSubdirectories(dir, d)
+      if not sub then break end
+      scan_pool_dir(base, rel == "" and sub or (rel .. "/" .. sub), results)
+      d = d + 1
+    end
+  end
+
+  local function rebuild_manifest()
+    r.RecursiveCreateDirectory(POOL, 0)
+    local results = {}
+    scan_pool_dir(POOL, "", results)
+    table.sort(results)
+    local fh = io.open(POOL .. "/manifest.txt", "w")
+    if fh then
+      for _, entry in ipairs(results) do fh:write(entry .. "\n") end
+      fh:close()
+    end
+    r.gmem_attach("DrumBanger")
+    r.gmem_write(0, 1)
+    return #results
+  end
+
   -- The manifest, verbatim and in order. Blank lines are skipped the same way
   -- the plugin's scan_pool() skips them, so line numbers agree.
   local function manifest()
@@ -2110,7 +2147,7 @@ local KITS = (function()
 
   M = {
     dir = DIR, pool = POOL, list = list, save = save, recall = recall,
-    generate = generate, manifest = manifest, pump = pump,
+    generate = generate, manifest = manifest, rescan = rebuild_manifest, pump = pump,
     name_buf = "", msg = nil, msg_ok = true, files = nil, queue = {},
     man = nil,
   }
@@ -2171,7 +2208,33 @@ local function draw_drumbanger(ctx)
     r.gmem_write(403, 1)
   end
   r.ImGui_SameLine(ctx)
-  r.ImGui_TextDisabled(ctx, string.format("BPM: %.0f  Kit: %d", db_state.bpm or 120, math.floor(db_state.kit or 0) + 1))
+  r.ImGui_TextDisabled(ctx, string.format("BPM: %.0f", db_state.bpm or 120))
+  r.ImGui_SameLine(ctx)
+
+  -- Kit dropdown — derives kit names from manifest folders, sets slider7
+  if KITS.man == nil then KITS.man = KITS.manifest() end
+  if not KITS.kit_names then
+    KITS.kit_names = {}
+    local seen = {}
+    for _, path in ipairs(KITS.man or {}) do
+      local f = path:match("^([^/]+)/")
+      if f and not seen[f] then
+        seen[f] = true
+        KITS.kit_names[#KITS.kit_names + 1] = f
+      end
+    end
+  end
+  local cur_kit = math.floor(db_state.kit or 0)
+  local kit_label = KITS.kit_names[cur_kit + 1] or ("Kit " .. (cur_kit + 1))
+  r.ImGui_SetNextItemWidth(ctx, 120)
+  if r.ImGui_BeginCombo(ctx, "##db_kit", kit_label) then
+    for ki, kname in ipairs(KITS.kit_names) do
+      if r.ImGui_Selectable(ctx, kname .. "##kit" .. ki, ki - 1 == cur_kit) then
+        db_set_param(7, (ki - 1) / 7)
+      end
+    end
+    r.ImGui_EndCombo(ctx)
+  end
 
   -- Overlays are the only thing that puts samples on pads here. Kits are the
   -- folders they draw from, and drawing from three at once is normal.
@@ -2365,6 +2428,30 @@ local function draw_drumbanger(ctx)
     local pt_chg, pt_new = r.ImGui_SliderDouble(ctx, "Pitch##padctl_pitch", pitch, -24, 24, "%.1f st")
     if pt_chg then db_set_param(50 + db_edit_pad, pt_new) end
 
+    -- Subdivision controls
+    r.ImGui_SameLine(ctx, 0, 20)
+    local pad_sd = math.floor(db_state.pads[db_edit_pad].subdiv or 1)
+    if pad_sd < 1 then pad_sd = 1 end
+    local sd_labels = {[1] = "1x", [2] = "2x", [4] = "4x"}
+    local sd_next = {[1] = 2, [2] = 4, [4] = 1}
+    if r.ImGui_SmallButton(ctx, "Chop:" .. (sd_labels[pad_sd] or "1x") .. "##padctl_sd") then
+      r.gmem_write(951, sd_next[pad_sd] or 1)
+      r.gmem_write(950, db_edit_pad + 1)
+    end
+    if r.ImGui_IsItemHovered(ctx) then
+      r.ImGui_SetTooltip(ctx, "Audio chop: slice this pad's sample into 1/2/4 pieces.\nClick to cycle.")
+    end
+    r.ImGui_SameLine(ctx)
+    local seq_sd = math.floor(db_state.pads[db_edit_pad].seq_subdiv or 1)
+    if seq_sd < 1 then seq_sd = 1 end
+    if r.ImGui_SmallButton(ctx, "RES:" .. (sd_labels[seq_sd] or "1x") .. "##padctl_ssd") then
+      r.gmem_write(953, sd_next[seq_sd] or 1)
+      r.gmem_write(952, db_edit_pad + 1)
+    end
+    if r.ImGui_IsItemHovered(ctx) then
+      r.ImGui_SetTooltip(ctx, "Sequencer resolution: 1x = one hit per step, 2x/4x = sub-steps.\nClick to cycle.")
+    end
+
     -- Sample picker for the selected pad. The list is pool/manifest.txt in
     -- order, so its position IS the index gmem[414] wants.
     if KITS.man == nil then KITS.man = KITS.manifest() end
@@ -2399,13 +2486,29 @@ local function draw_drumbanger(ctx)
     end
     r.ImGui_SameLine(ctx)
     if r.ImGui_SmallButton(ctx, "Rescan##padctl_rescan") then
+      local count = KITS.rescan()
       KITS.man = nil
       KITS.files = nil
+      KITS.kit_names = nil
+      r.ShowConsoleMsg(string.format("DRUMBANGER: Pool rescanned — %d samples\n", count))
     end
     if r.ImGui_IsItemHovered(ctx) then
       r.ImGui_SetTooltip(ctx,
-        "Re-reads pool/manifest.txt. Run the DrumBanger rescan action first\n" ..
-        "if you have added files since REAPER started.")
+        "Scans the pool folder for .wav files, rebuilds the manifest,\n" ..
+        "and tells DrumBanger to reload.")
+    end
+    r.ImGui_SameLine(ctx)
+    if r.ImGui_SmallButton(ctx, "Open Pool##padctl_pool") then
+      local pool_dir = r.GetResourcePath() .. "/Data/pool"
+      r.RecursiveCreateDirectory(pool_dir, 0)
+      if r.CF_ShellExecute then
+        r.CF_ShellExecute(pool_dir)
+      else
+        r.ShowConsoleMsg("Pool folder: " .. pool_dir .. "\n")
+      end
+    end
+    if r.ImGui_IsItemHovered(ctx) then
+      r.ImGui_SetTooltip(ctx, "Open the sample pool folder in your file explorer.\nDrop kit folders here, then hit Rescan.")
     end
   end
 
