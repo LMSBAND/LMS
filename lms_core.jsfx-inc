@@ -66,7 +66,8 @@
 //
 //  @gmem G_DRUMBANGER_BUS  start=0        size=10000   owner=lms_drumbanger.jsfx -- pad+transport state, and the sequencer mirror at 1000..9191. Read by drum_trigger, lil_stinker, nuug420, and the manager.
 //  @gmem G_GATE_PEERS      start=100000   size=16384   owner=lms_core.jsfx-inc -- peer slots, 32 instances of 512. Only lms_smart_gate uses these, for drum-mode threshold, phase offset and mode. Was G_BROADCAST at 622592, addressed by type_id; 116384..799999 is free now.
-//  @gmem G_ROOM_STATE      start=800000   size=100     owner=lms_room.jsfx -- room heartbeat at +0, build stamp (compiled SRC_RING_SIZE, SRC_ALIVE_BLOCKS) at +1/+2, then 8 band slots of 8 from +10 holding the room's own view of each source ring: liveness countdown, active verdict, read position. The band slots have NO writer: see the note under G_ROOM_SEND. NOTE: local CAB_TABLE_BASE is also 800000; different space, no conflict, easy to misread.
+//  @gmem G_MEASURE_MAP     start=790000   size=200     owner=scripts/lms_manager.lua -- time signature change points, so a plugin can turn quarter notes into bars across a meter change. Stamp at +0, count at +1, then n entries of 3 from +2. See SECTION 16. Written only by the manager; every plugin here reads it.
+//  @gmem G_ROOM_STATE      start=800000   size=100     owner=lms_room.jsfx -- room heartbeat at +0, build stamp (compiled SRC_RING_SIZE, SRC_ALIVE_BLOCKS) at +1/+2, then 8 band slots of 8 from +10 holding the room's own view of each source ring: liveness countdown, active verdict, read position. The band slots have NO writer: see the note under G_ROOM_SEND. Wet-limiter gain reduction in dB at +74, past the slots. NOTE: local CAB_TABLE_BASE is also 800000; different space, no conflict, easy to misread.
 //  @gmem G_ROOM_SEND       start=900000   size=1000    owner=lms_room_send.jsfx -- satellite handshake: master heartbeat at +0, slot claims from +10, per-slot control from +80. Audio does NOT travel here; Space Send passes it on channels 3/4 for a REAPER send to carry. lms_the_space was the master and is retired, so nothing writes +0 today and Space Send finds no room to talk to.
 //  @gmem G_PITCH_BUS       start=950000   size=100     owner=lms_pitch_detector.jsfx -- detected pitch, confidence, density. Written by faker too.
 //  @gmem G_HARMONY_BUS     start=960000   size=1000    owner=lms_harmony_map.jsfx -- chord/key/transport, the conditional bus at +100, the song command bus at +330, the sequence drum mirror at +500, and the connection-map mirror at +600.
@@ -5791,4 +5792,94 @@ function lms_srcring_read(slot_id)
 function lms_srcring_advance()
 (
   this.rd_idx += 1;
+);
+
+// ============================================================================
+//  SECTION 16 — THE MEASURE MAP
+// ============================================================================
+//  Where a bar sits on the timeline, once the timeline stops having one time
+//  signature.
+//
+//  JSFX is handed beat_position (quarter notes since the project start),
+//  ts_num and ts_denom -- and that is all. There is no measure index, and no
+//  way to ask what the meter was three minutes ago. So every plugin here did
+//  the only thing available: divide beat_position by the CURRENT bar length.
+//
+//  That is exact while one signature governs the whole project, and wrong the
+//  moment one does not. Eight bars of 4/4 is quarter note 32; flip to 3/4 and
+//  the division says bar 10.67, so a song's sections slide by the accumulated
+//  difference from the change onward. It sounds locally right -- three beats
+//  to the bar, as asked -- which is what makes it so hard to see: the meter is
+//  correct and the PHASE is not.
+//
+//  The manager can see what JSFX cannot. It has REAPER's full measure map, so
+//  it publishes the changes here and the plugins read bar position from it.
+//  Only the points where the signature changes are published, not every
+//  measure: a project has a handful of those and thousands of measures.
+//
+//  Layout, all written by scripts/lms_manager.lua:
+//    +0            stamp -- bumped on every rewrite; 0 means no map published
+//    +1            n, how many change points follow
+//    +2 + i*3 + 0  measure index the change takes effect on
+//    +2 + i*3 + 1  quarter notes from project start to that measure
+//    +2 + i*3 + 2  quarter notes per measure from there on
+//
+//  Entry 0 is always measure 0, so a lookup can never fall off the front.
+//  Entries are in ascending order, which is what lets the search stop early.
+//
+//  Both calls take fallback_bpm -- quarter notes per measure as the plugin
+//  already computes it -- and use it when no map has been published. Without
+//  the manager running, every plugin behaves exactly as it did before.
+// ============================================================================
+
+G_MEASURE_MAP = 790000;
+MMAP_MAX      = 64;
+
+function lms_mmap_n()
+  local(n)
+(
+  gmem[G_MEASURE_MAP] == 0 ? 0 : (
+    n = gmem[G_MEASURE_MAP + 1];
+    n < 1 ? 0 : min(n, MMAP_MAX);
+  );
+);
+
+// Quarter notes -> bars, as a continuous position: the integer part is the bar
+// and the fraction is how far through it we are.
+function lms_mmap_qn_to_bar(qn, fallback_bpm)
+  local(n, i, best, base)
+(
+  n = lms_mmap_n();
+  n < 1 ? (
+    fallback_bpm > 0 ? qn / fallback_bpm : qn * 0.25;
+  ) : (
+    // The last change point at or before this position governs it.
+    best = 0; i = 1;
+    loop(n - 1,
+      gmem[G_MEASURE_MAP + 2 + i*3 + 1] <= qn ? best = i;
+      i += 1;
+    );
+    base = G_MEASURE_MAP + 2 + best*3;
+    gmem[base] + (qn - gmem[base + 1]) / max(0.0001, gmem[base + 2]);
+  );
+);
+
+// Bars -> quarter notes. The inverse of the above, and needed by anything that
+// has to hand a position to a plugin still speaking quarter notes -- the
+// DrumBanger switch schedule at G_HM_SCHED is the one that matters.
+function lms_mmap_bar_to_qn(bar, fallback_bpm)
+  local(n, i, best, base)
+(
+  n = lms_mmap_n();
+  n < 1 ? (
+    bar * (fallback_bpm > 0 ? fallback_bpm : 4);
+  ) : (
+    best = 0; i = 1;
+    loop(n - 1,
+      gmem[G_MEASURE_MAP + 2 + i*3] <= bar ? best = i;
+      i += 1;
+    );
+    base = G_MEASURE_MAP + 2 + best*3;
+    gmem[base + 1] + (bar - gmem[base]) * gmem[base + 2];
+  );
 );

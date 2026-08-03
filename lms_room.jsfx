@@ -137,6 +137,20 @@ ap_buf2 = buf_pos; buf_pos += AP_LEN2;
 ap_buf3 = buf_pos; buf_pos += AP_LEN3;
 AP_G = 0.5;
 
+// Lookahead buffer for the wet-path brick wall (lms_core SECTION 9).
+//
+// band_norm divides the band sum by sqrt(count), which is the right answer for
+// sources that are independent of each other and the wrong one for a drum kit
+// split into stems: kick, snare and overheads all peak on the same downbeat,
+// so they sum like N rather than like sqrt(N) and the room runs hot by exactly
+// that mismatch. That is why the room only ever got clippy once the kit was
+// exploded, and why nothing about the reverb settings seemed to be the cause.
+//
+// Placed through the room's own allocator rather than left at
+// LMS_LIM_DEFAULT_BUF, so one thing decides where this plugin's memory lives.
+LIM_BUF_LEN = 2 * (floor(srate * 0.001) + 2);
+lim_buf = buf_pos;       buf_pos += LIM_BUF_LEN;
+
 memset(delay_buf, 0, DELAY_BUF_SIZE);
 memset(refl_table, 0, TOTAL_SLOTS * REFL_STRIDE);
 memset(sm_delay, 0, TOTAL_SLOTS);
@@ -641,6 +655,10 @@ function compute_band_reflections(src_idx)
 // ============================================================================
 out_hp.lms_bq_init();
 out_hp.lms_bq_set_hp(30, 0.707);
+// The wet path's last word. -0.3 dBFS with a 50 ms release: slow enough that a
+// tail being held down does not pump, fast enough to let go between hits.
+wetlim.lms_lim_init_at(lim_buf);
+wetlim.lms_lim_set(-0.3, 50);
 smooth_coeff = exp(-1 / (srate * 0.030));  // 30ms
 env_rel = 1.0 - exp(-1 / (srate * 0.250)); // 250ms, per-source peak release
 sm_inv = 1.0 - smooth_coeff;
@@ -829,6 +847,13 @@ drag_band = -1;
   gmem[G_ROOM_STATE + 7] = slider1;   // walls
   gmem[G_ROOM_STATE + 8] = slider11;  // mic x
   gmem[G_ROOM_STATE + 9] = slider12;  // mic y
+
+  // How hard the wet brick wall is working, in dB. Slots occupy +10..+73, so
+  // this sits past them. Worth publishing rather than hiding: a room that is
+  // limiting hard is telling you something true about what is being sent into
+  // it -- too many correlated sources -- and that is a routing problem you fix
+  // upstream, not a reverb setting.
+  gmem[G_ROOM_STATE + 74] = wetlim.gr_db;
 
   // Band mode: advertise room + scan for sources
   // Single mode: stop heartbeat so DroneFX instances don't try to connect
@@ -1117,6 +1142,15 @@ drag_band = -1;
       wet_r = atan(wet_r * comp_sat) * comp_sat_inv;
     );
   );
+
+  // Brick wall, on the wet only. Limiting the mixed output instead would put
+  // the limiter's 1 ms of lookahead on the dry path too, and this plugin
+  // declares no latency -- a track running dry through here would come out
+  // 1 ms behind everything parallel to it and comb against them. On the wet
+  // it is 1 ms of extra pre-delay in a room, which is 34 cm of air.
+  wetlim.lms_lim_proc(wet_l, wet_r);
+  wet_l = wetlim.out_l;
+  wet_r = wetlim.out_r;
 
   // Equal-power crossfade (dry_g/wet_g precomputed in @block)
   spl0 = spl0*dry_g + wet_l*wet_g*out_gain;

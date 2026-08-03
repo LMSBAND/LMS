@@ -2154,6 +2154,61 @@ local KITS = (function()
   return M
 end)()
 
+-- ---- The stems folder ----
+--
+-- Routing the pads out used to make sixteen plain top-level tracks. Nothing
+-- downstream could tell they were one kit, and the Room Verb in particular
+-- could not: it hands a slot to every top-level track, so a kick and a snare
+-- ended up standing in two different places in the room, with the hats
+-- somewhere else again, and eight of them ate every slot the room has.
+--
+-- A folder says the thing that was missing. The parent carries the summed
+-- kit, so the room sees one source where it should see one source, and the
+-- folder-child rule the Room Verb already applies does the rest untouched.
+-- One table, not four names: the main chunk is a handful of locals off Lua's
+-- 200-per-function ceiling, and every loose helper up here spends one.
+local stems = {NAME = "DRUMBANGER STEMS"}
+
+function stems.find()
+  for ti = 0, r.CountTracks(0) - 1 do
+    local track = r.GetTrack(0, ti)
+    local _, name = r.GetTrackName(track)
+    if name:upper() == stems.NAME then return track, ti end
+  end
+  return nil, nil
+end
+
+-- Move the kit's seat in the room onto the folder, if it has one. The
+-- DrumBanger track goes on playing its own main out, so a send left behind
+-- there as well would publish the same drums into the room a second time,
+-- from a second position.
+function stems.move_room_send(from_track, to_track)
+  for fi = r.TrackFX_GetCount(from_track) - 1, 0, -1 do
+    local _, fx_name = r.TrackFX_GetFXName(from_track, fi)
+    if fx_type_id(from_track, fi, fx_name) == "room_send" then
+      r.TrackFX_CopyToTrack(from_track, fi, to_track, r.TrackFX_GetCount(to_track), true)
+      return true
+    end
+  end
+  return false
+end
+
+-- Close the folder over exactly `kids`, in track order. Depths are set from
+-- the list we were handed rather than by asking REAPER who the children are:
+-- a folder with no closing -1 swallows every track below it to the end of the
+-- project, so the one moment the answer matters is the one moment REAPER
+-- cannot yet be asked.
+function stems.set_depths(parent, kids)
+  if #kids == 0 then
+    r.SetMediaTrackInfo_Value(parent, "I_FOLDERDEPTH", 0)
+    return
+  end
+  r.SetMediaTrackInfo_Value(parent, "I_FOLDERDEPTH", 1)
+  for i, t in ipairs(kids) do
+    r.SetMediaTrackInfo_Value(t, "I_FOLDERDEPTH", i == #kids and -1 or 0)
+  end
+end
+
 local function draw_drumbanger(ctx)
   local db_inst = find_db_instance()
   local alive = db_inst ~= nil and (db_state.heartbeat or 0) ~= 0
@@ -2742,13 +2797,18 @@ local function draw_drumbanger(ctx)
       end
     end
 
-    -- Detect existing routed pads via sends (source channel → pad index)
+    -- Detect existing routed pads via sends (source channel → pad index),
+    -- and remember the tracks themselves: they are the ones an existing setup
+    -- needs adopted into the folder.
     local existing_pad_tracks = {}
+    local is_pad_dest = {}
     local num_sends = r.GetTrackNumSends(db_track, 0)
     for si = 0, num_sends - 1 do
       local src_ch = math.floor(r.GetTrackSendInfo_Value(db_track, 0, si, "I_SRCCHAN"))
       if src_ch >= 2 and src_ch <= 32 and (src_ch - 2) % 2 == 0 then
         existing_pad_tracks[(src_ch - 2) / 2] = true
+        local dt = r.GetTrackSendInfo_Value(db_track, 0, si, "P_DESTTRACK")
+        if dt then is_pad_dest[tostring(dt)] = true end
       end
     end
 
@@ -2768,24 +2828,47 @@ local function draw_drumbanger(ctx)
     if new_count > 0 then
       if r.ImGui_Button(ctx, string.format("Route %d Active Pads", new_count)) then
         r.Undo_BeginBlock()
+        r.PreventUIRefresh(1)
 
         r.SetMediaTrackInfo_Value(db_track, "I_NCHAN", 34)
 
-        local insert_at = db_idx + 1
-        -- Skip past existing send destinations below DrumBanger
-        local dest_indices = {}
-        for si = 0, num_sends - 1 do
-          local dt = r.GetTrackSendInfo_Value(db_track, 0, si, "P_DESTTRACK")
-          if dt then
-            local di = r.CSurf_TrackToID(dt, false) - 1
-            dest_indices[di] = true
+        -- The folder first, so everything below lands inside it. Adopt one
+        -- that already exists rather than making a second; a project routed
+        -- before this existed gets its loose pad tracks gathered up instead.
+        local parent = stems.find()
+        local adopted_send = false
+        if not parent then
+          local at = db_idx + 1
+          r.InsertTrackAtIndex(at, true)
+          parent = r.GetTrack(0, at)
+          r.GetSetMediaTrackInfo_String(parent, "P_NAME", stems.NAME, true)
+          r.SetMediaTrackInfo_Value(parent, "I_CUSTOMCOLOR",
+            r.ColorToNative(204, 136, 68) | 0x1000000)
+          adopted_send = stems.move_room_send(db_track, parent)
+        end
+        local parent_idx = r.CSurf_TrackToID(parent, false) - 1
+
+        -- The run already sitting directly under the folder: whatever REAPER
+        -- calls a child of it, plus any pad track lying loose below a folder
+        -- that has not been closed yet. Contiguous only -- a pad track
+        -- dragged off somewhere else stays where it was put, and nothing
+        -- beyond the run can be swallowed by accident.
+        --
+        -- Both tests matter. Only-children misses the loose tracks a project
+        -- routed before this folder existed still has; only-pad-dests would
+        -- eject anything the user had put in the folder themselves, by
+        -- closing the folder above it.
+        local kids = {}
+        for ti = parent_idx + 1, r.CountTracks(0) - 1 do
+          local t = r.GetTrack(0, ti)
+          if r.GetParentTrack(t) == parent or is_pad_dest[tostring(t)] then
+            kids[#kids + 1] = t
+          else
+            break
           end
         end
-        local num_tracks_now = r.CountTracks(0)
-        for ti = db_idx + 1, num_tracks_now - 1 do
-          if dest_indices[ti] then insert_at = ti + 1 else break end
-        end
 
+        local insert_at = parent_idx + 1 + #kids
         for p = 0, 15 do
           if pad_has_data[p] and not existing_pad_tracks[p] then
             r.InsertTrackAtIndex(insert_at, false)
@@ -2799,14 +2882,22 @@ local function draw_drumbanger(ctx)
             r.SetTrackSendInfo_Value(db_track, 0, send_idx, "I_DSTCHAN", 0)
 
             add_lms_fx(child, "lms_rtw.jsfx")
+            kids[#kids + 1] = child
             insert_at = insert_at + 1
           end
         end
 
-        r.Undo_EndBlock("DrumBanger: route pads to tracks", -1)
+        stems.set_depths(parent, kids)
+
+        r.PreventUIRefresh(-1)
+        r.Undo_EndBlock("DrumBanger: route pads into the stems folder", -1)
         r.TrackList_AdjustWindows(false)
         r.UpdateArrange()
         scan_tracks()
+        if adopted_send then
+          r.ShowConsoleMsg("LMS DrumBanger: the kit's Bluhm Send moved onto "
+            .. stems.NAME .. " -- the room now hears the whole kit from one place\n")
+        end
       end
       r.ImGui_SameLine(ctx)
       r.ImGui_TextDisabled(ctx, string.format("%d active pads, %d already routed", active_count, active_count - new_count))
@@ -3097,7 +3188,7 @@ local function hm_get_param(slider_num)
   return 0
 end
 
--- ---- The song, as a range of beats ----
+-- ---- The song, as a range of bars ----
 --
 -- Everything the plugin plays is a function of REAPER's beat_position. The
 -- song wraps forever from beat 0 (lms_harmony_map.jsfx:876) and a pattern
@@ -3105,6 +3196,12 @@ end
 -- of the timeline, and holding one is REAPER's own repeat over that stretch.
 -- Nothing below re-implements looping -- it works out where the loop points go
 -- and then asks the transport for the loop, exactly as the toolbar does.
+--
+-- The unit here is BARS, not beats, and only becomes time in hm_bar_to_time.
+-- That is what makes a mid-project time signature change come out right: a
+-- section is a bar count, bar counts are what the plugin stores, and where a
+-- bar falls on the timeline is a question only REAPER's measure map can
+-- answer once the meter changes partway through.
 --
 -- The arithmetic mirrors the plugin's expansion at :847-873, including the
 -- parts that look like accidents and are not: a sequence entry whose part
@@ -3118,54 +3215,72 @@ local HM_NAV_GRACE = 2.0
 local hm_hold = {active = false, s = 0, e = 0}
 local hm_nav = nil
 
--- Quarter notes in one measure: the same number the plugin computes as
--- ts_num * 4 / ts_denom (jsfx:825), measured as the QN distance between two
--- consecutive measure starts. Taken this way rather than from
--- GetProjectTimeSignature2, which reports no denominator at all -- in 6/8 its
--- numerator alone says 6 beats to the bar against the plugin's 3.
-local function hm_beats_per_measure()
-  local t0 = r.TimeMap2_beatsToTime(0, 0, 0)
-  local t1 = r.TimeMap2_beatsToTime(0, 0, 1)
-  local qn = r.TimeMap2_timeToQN(0, t1) - r.TimeMap2_timeToQN(0, t0)
-  if qn and qn > 0 and qn <= 64 then return qn end
-  return 4
+-- Where a bar sits on the timeline.
+--
+-- This used to ask for the meter once -- the QN distance between measure 0 and
+-- measure 1 -- and multiply every bar count by it. That is only right while
+-- one signature governs the whole project. Put a 3/4 marker halfway in and
+-- every section past it was drawn at the wrong place, out by the accumulated
+-- difference, which is exactly the drift that made the markers useless as soon
+-- as a song changed time.
+--
+-- TimeMap_GetMeasureInfo is the reading that survives it: asked for a measure,
+-- it walks every signature marker before that measure and returns the QN the
+-- measure actually starts on. So bars -- which is already the plugin's own
+-- unit, since it counts bars per step (jsfx:856) -- are what the whole
+-- timeline below is carried in, and time is what they are converted to at the
+-- edge, here and nowhere else.
+local function hm_bar_to_qn(bar)
+  local m = math.max(0, math.floor(bar))
+  local frac = bar - m
+  local _, qn_start, qn_end = r.TimeMap_GetMeasureInfo(0, m)
+  if not qn_start then return bar * 4 end
+  -- Whole bars are every caller but the playhead. A fraction is read against
+  -- this measure's own length, so it stays right in a bar of a different
+  -- length from its neighbours.
+  if frac > 0 and qn_end and qn_end > qn_start then
+    return qn_start + frac * (qn_end - qn_start)
+  end
+  return qn_start
 end
 
--- One pass of a pattern, in beats. The plugin sums the per-step BAR counts
--- (jsfx:856) -- a step can be several bars long -- and multiplies by the
--- measure. Steps and bars are broadcast per pattern: [0] = steps, [1..32] =
--- bars per step. The old marker code took every step to be one bar, so any
--- pattern with a long step drew regions that drifted out of time with what
--- was actually playing.
-local function hm_pattern_beats(pat, bpm)
+local function hm_bar_to_time(bar)
+  return r.TimeMap2_QNToTime(0, hm_bar_to_qn(bar))
+end
+
+-- One pass of a pattern, in bars. The plugin sums the per-step BAR counts
+-- (jsfx:856) -- a step can be several bars long. Steps and bars are broadcast
+-- per pattern: [0] = steps, [1..32] = bars per step. The old marker code took
+-- every step to be one bar, so any pattern with a long step drew regions that
+-- drifted out of time with what was actually playing.
+local function hm_pattern_bars(pat)
   local num_pats = math.floor(hm_state.num_pats or 0)
   -- Only patterns below num_pats are broadcast (jsfx:811). A part pointing
   -- past the last one plays a pattern the plugin never initialised, which its
   -- own max(1, ...) floors turn into a single empty bar. Same answer here.
-  if pat < 0 or pat > 15 or (num_pats > 0 and pat >= num_pats) then return bpm end
+  if pat < 0 or pat > 15 or (num_pats > 0 and pat >= num_pats) then return 1 end
   local base = HM_PAT_STRUCT + pat * 80
   local nsteps = math.floor(r.gmem_read(base) or 0)
-  if nsteps < 1 then return bpm end
+  if nsteps < 1 then return 1 end
   if nsteps > 32 then nsteps = 32 end
   local bars = 0
   for s = 0, nsteps - 1 do
     local b = math.floor(r.gmem_read(base + 1 + s) or 0)
     bars = bars + (b < 1 and 1 or b)
   end
-  return bars * bpm
+  return bars
 end
 
 -- The song laid out on the timeline: one entry per sequence block, holding the
--- beat it starts on and how long it runs with its repeats folded in. A block
--- is the unit -- Verse x4 is one section, not four.
+-- bar it starts on and how many bars it runs with its repeats folded in. A
+-- block is the unit -- Verse x4 is one section, not four.
 local function hm_song_timeline()
   local seq_len = math.floor(hm_state.song_seq_len or 0)
   local num_parts = math.floor(hm_state.song_num_parts or 0)
   if seq_len < 1 or num_parts < 1 then return nil end
 
-  local bpm = hm_beats_per_measure()
   local pat_len = {}
-  local tl = {entries = {}, total = 0, bpm = bpm, truncated = false}
+  local tl = {entries = {}, total = 0, truncated = false}
   local expanded = 0
 
   for si = 0, seq_len - 1 do
@@ -3183,12 +3298,12 @@ local function hm_song_timeline()
         reps = room
         tl.truncated = true
       end
-      if pat_len[pat] == nil then pat_len[pat] = hm_pattern_beats(pat, bpm) end
+      if pat_len[pat] == nil then pat_len[pat] = hm_pattern_bars(pat) end
       local one = pat_len[pat]
       expanded = expanded + reps
       tl.entries[#tl.entries + 1] = {
         seq = si, part = part_idx, pat = pat, reps = reps,
-        start_beat = tl.total, len = one * reps, one = one,
+        start_bar = tl.total, len = one * reps, one = one,
       }
       tl.total = tl.total + one * reps
     end
@@ -3198,15 +3313,21 @@ local function hm_song_timeline()
   return tl
 end
 
--- Where we are, in beats: what you hear when it is rolling, the edit cursor
--- when it is not.
-local function hm_now_beat()
+-- Where we are, in bars: what you hear when it is rolling, the edit cursor
+-- when it is not. TimeMap2_timeToBeats hands back the measure we are in and
+-- how far into it we are, both already counted through every signature change
+-- on the way -- which is the same accounting hm_bar_to_qn does in the other
+-- direction, so a bar means one thing in both.
+local function hm_now_bar()
   local t = ((r.GetPlayState() & 1) == 1) and r.GetPlayPosition() or r.GetCursorPosition()
-  return r.TimeMap2_timeToQN(0, t)
+  local beats_in, measures, cml = r.TimeMap2_timeToBeats(0, t)
+  if not measures then return 0 end
+  local frac = (cml and cml > 0 and beats_in) and (beats_in / cml) or 0
+  return measures + frac
 end
 
 -- The section `step` blocks away from the one we are in (0 = this one), as a
--- beat range. The song repeats forever, so which PASS we are in matters: the
+-- bar range. The song repeats forever, so which PASS we are in matters: the
 -- range returned stays in the pass the playhead is already in rather than
 -- yanking it back to the top of the project.
 local function hm_song_nav(step)
@@ -3214,12 +3335,12 @@ local function hm_song_nav(step)
   if not tl then return nil end
   local n = #tl.entries
 
-  local beat = hm_now_beat()
-  local cycle = math.max(0, math.floor(beat / tl.total))
-  local within = beat - cycle * tl.total
+  local bar = hm_now_bar()
+  local cycle = math.max(0, math.floor(bar / tl.total))
+  local within = bar - cycle * tl.total
   local idx = 1
   for i = 1, n do
-    if within >= tl.entries[i].start_beat then idx = i end
+    if within >= tl.entries[i].start_bar then idx = i end
   end
 
   -- Repeated presses of Next have to step, not stall. The play cursor takes a
@@ -3228,7 +3349,7 @@ local function hm_song_nav(step)
   -- rather than from where it still is. Once it lands, or once the grace runs
   -- out, this reads the same as the live position again.
   if hm_nav and (r.time_precise() - hm_nav.t) < HM_NAV_GRACE
-     and not (beat >= hm_nav.s and beat < hm_nav.e) then
+     and not (bar >= hm_nav.s and bar < hm_nav.e) then
     idx, cycle = hm_nav.idx, hm_nav.cycle
   end
 
@@ -3237,7 +3358,7 @@ local function hm_song_nav(step)
   while idx > n do idx = idx - n end
 
   local ent = tl.entries[idx]
-  local s = cycle * tl.total + ent.start_beat
+  local s = cycle * tl.total + ent.start_bar
   return s, s + ent.len, ent, idx, n, tl, cycle
 end
 
@@ -3248,11 +3369,10 @@ end
 -- forever (jsfx:946), so this picks the one we are in, not the first.
 local function hm_pattern_range()
   if hm_song_timeline() then return hm_song_nav(0) end
-  local bpm = hm_beats_per_measure()
-  local len = hm_pattern_beats(math.floor(hm_state.current_pat or 0), bpm)
+  local len = hm_pattern_bars(math.floor(hm_state.current_pat or 0))
   if len <= 0 then return nil end
-  local beat = hm_now_beat()
-  local cyc = math.max(0, math.floor(beat / len))
+  local bar = hm_now_bar()
+  local cyc = math.max(0, math.floor(bar / len))
   return cyc * len, cyc * len + len
 end
 
@@ -3277,8 +3397,8 @@ end
 -- already live, so navigating while held drags the loop along with you.
 local function hm_apply_loop(sb, eb, engage, nav)
   if not sb or not eb or eb <= sb then return end
-  local st = r.TimeMap2_QNToTime(0, sb)
-  local et = r.TimeMap2_QNToTime(0, eb)
+  local st = hm_bar_to_time(sb)
+  local et = hm_bar_to_time(eb)
   -- Both, because loop points and time selection are only the same thing
   -- while the project has them linked.
   r.GetSet_LoopTimeRange(true, false, st, et, false)
@@ -3296,7 +3416,7 @@ local function hm_apply_loop(sb, eb, engage, nav)
   -- somewhere else, so they always move; pressing Hold three bars into a
   -- chorus should latch the loop where you stand rather than snapping back to
   -- its downbeat, and the repeat brings you round to it a moment later anyway.
-  local now = hm_now_beat()
+  local now = hm_now_bar()
   if not (now >= sb and now < eb) then
     r.SetEditCurPos(st, true, true)
   end
@@ -3309,6 +3429,80 @@ end
 local function hm_jump_section(step)
   local s, e, _, idx, _, _, cyc = hm_song_nav(step)
   if s then hm_apply_loop(s, e, hm_hold_live(), {idx = idx, cycle = cyc}) end
+end
+
+-- ---- The measure map, published for the plugins ----
+--
+-- JSFX gets quarter notes and the CURRENT time signature and nothing else --
+-- no measure index, no history. So a plugin asked where bar 12 is can only
+-- divide by the bar length it can see, which is right until the project
+-- changes meter partway through and wrong from there on. See SECTION 16 of
+-- lms_core.jsfx-inc for what that costs.
+--
+-- This script can see what they cannot. Only the points where the signature
+-- CHANGES go across: a project has a handful of those and thousands of bars.
+--
+-- Bar length is read as the QN distance across each measure rather than from
+-- the marker's numerator and denominator. Those disagree with the plugins in
+-- exactly the case worth getting right -- in 6/8 the numerator alone claims
+-- six beats to the bar against the three the plugins count.
+local mmap = {stamp = 0, sig = nil, BASE = 790000, MAX = 64}
+
+function mmap.publish()
+  local pts = {}
+  local function add(measure, qn_start, qnpm)
+    if not qn_start or not qnpm or qnpm <= 0 then return end
+    local prev = pts[#pts]
+    -- A marker that does not move the bar length is not a change point, and a
+    -- second entry on one measure would make the search ambiguous.
+    if prev and (prev[1] == measure or math.abs(prev[3] - qnpm) < 1e-9) then return end
+    pts[#pts + 1] = {measure, qn_start, qnpm}
+  end
+
+  local function measure_span(m)
+    local _, qs, qe = r.TimeMap_GetMeasureInfo(0, m)
+    if not qs or not qe then return nil, nil end
+    return qs, qe - qs
+  end
+
+  -- Entry 0 is always measure 0, so a lookup can never fall off the front.
+  local qs0, len0 = measure_span(0)
+  add(0, qs0 or 0, len0 or 4)
+
+  local n = r.CountTempoTimeSigMarkers(0)
+  for i = 0, (n or 0) - 1 do
+    local ok, _, measurepos, _, _, num, den = r.GetTempoTimeSigMarker(0, i)
+    -- num is 0 on a marker that only moves the tempo. Tempo does not change
+    -- where a bar line falls in QN, so those are not change points here.
+    if ok and num and num > 0 and den and den > 0
+       and measurepos and measurepos > 0 and #pts < mmap.MAX then
+      local qs, len = measure_span(measurepos)
+      add(measurepos, qs, len)
+    end
+  end
+
+  -- Written only when it actually differs. The stamp is what the plugins test
+  -- to decide whether a map exists at all, so churning it every frame would
+  -- have them re-reading a map that never changed.
+  local sig = {}
+  for _, p in ipairs(pts) do
+    sig[#sig + 1] = string.format("%d:%.6f:%.6f", p[1], p[2], p[3])
+  end
+  sig = table.concat(sig, "|")
+  if sig == mmap.sig then return end
+  mmap.sig = sig
+
+  -- Count first, then the entries, then the stamp last: a plugin that reads
+  -- mid-write sees either the old map or no map, never half of a new one.
+  r.gmem_write(mmap.BASE + 1, #pts)
+  for i, p in ipairs(pts) do
+    local base = mmap.BASE + 2 + (i - 1) * 3
+    r.gmem_write(base, p[1])
+    r.gmem_write(base + 1, p[2])
+    r.gmem_write(base + 2, p[3])
+  end
+  mmap.stamp = mmap.stamp + 1
+  r.gmem_write(mmap.BASE, mmap.stamp)
 end
 
 local function sync_song_markers()
@@ -3338,8 +3532,8 @@ local function sync_song_markers()
     local cat = math.max(0, math.min(4, math.floor(p.cat or 0)))
     local num = math.max(1, math.floor(p.num or 1))
 
-    local start_time = r.TimeMap2_QNToTime(0, ent.start_beat)
-    local end_time = r.TimeMap2_QNToTime(0, ent.start_beat + ent.len)
+    local start_time = hm_bar_to_time(ent.start_bar)
+    local end_time = hm_bar_to_time(ent.start_bar + ent.len)
 
     local marker_name = string.format("LMS: %s %d", PART_NAMES[cat + 1], num)
     local color = ({
@@ -3927,10 +4121,9 @@ local function draw_harmony(ctx)
 
       local np = hm_state.parts[nav_ent.part]
       local ncat = math.max(0, math.min(4, math.floor(np and np.cat or 0)))
-      local nbars = nav_tl.bpm > 0 and (nav_ent.len / nav_tl.bpm) or 0
       r.ImGui_TextDisabled(ctx, string.format("%s %d  ·  %d/%d  ·  %g bars",
         PART_NAMES[ncat + 1], math.max(1, math.floor(np and np.num or 1)),
-        nav_idx, nav_n, math.floor(nbars * 100 + 0.5) / 100))
+        nav_idx, nav_n, nav_ent.len))
       if r.ImGui_IsItemHovered(ctx) then
         r.ImGui_SetTooltip(ctx, string.format(
           "Section %d of %d — pattern %d x%d repeat%s\n" ..
@@ -5022,67 +5215,129 @@ local function room_dedupe_sends(track)
   return removed
 end
 
+-- Tracks the user has taken out of the room, remembered in the project rather
+-- than in the manager. This tab's whole discipline is reading state back from
+-- what is really there instead of trusting what we think we did, and a skip
+-- list held in a Lua table would be a manager opinion that evaporates on
+-- reload and disagrees with the project in the meantime. P_EXT is written into
+-- the .RPP, so the decision survives the same way the send does.
+-- One table again, for the same reason as `stems` above.
+local room_skip = {KEY = "P_EXT:lms_room_skip"}
+
+function room_skip.get(track)
+  local ok, v = r.GetSetMediaTrackInfo_String(track, room_skip.KEY, "", false)
+  return ok and v == "1"
+end
+
+function room_skip.set(track, skip)
+  r.GetSetMediaTrackInfo_String(track, room_skip.KEY, skip and "1" or "", true)
+end
+
 -- Put a Bluhm Send on every source track and hand each one its own slot.
--- Returns placed, skipped_children, over, cleaned.
+-- Returns placed, skipped_children, over, cleaned, excluded.
 --
 -- Folder children are skipped. A folder is already a submix, so its parent
 -- carries the whole group's audio; sending the children as well would put the
 -- same signal in the room several times over, once per member and again for
 -- the bus. Only tracks with no parent get a send -- a folder parent stands for
 -- its group, a plain top-level track for itself.
+--
+-- Slots are STICKY, which is the other half of that. This used to renumber
+-- from the top of the track list on every run, so making one track above the
+-- guitars moved every player in the room: the band you spent ten minutes
+-- placing teleported because you added a track, and nothing about that was
+-- visible as cause and effect. A track holding a good slot keeps it, new
+-- tracks take what is free, and nothing else moves.
 local function room_place_sends(bus)
-  local placed, skipped_children, over, cleaned = 0, 0, 0, 0
+  local placed, skipped_children, over, cleaned, excluded = 0, 0, 0, 0, 0
 
+  -- The tap belongs dead last: the room should hear the track the way the
+  -- master hears it, after the amp and the strip. Returns where it ended up.
+  local function room_seat_send(track, fx)
+    local last = r.TrackFX_GetCount(track) - 1
+    if fx < last then
+      r.TrackFX_CopyToTrack(track, fx, track, last, true)
+      return last
+    end
+    return fx
+  end
+
+  local function strip_sends(track)
+    local list = track_send_indices(track)
+    for _, fx in ipairs(list) do r.TrackFX_Delete(track, fx) end
+    cleaned = cleaned + #list
+  end
+
+  -- Who is even a candidate. Everyone else loses their send: one left on a
+  -- folder child or an excluded track is never renumbered by anything, so it
+  -- goes on publishing into a slot that now belongs to somebody else.
+  local candidates = {}
   for ti = 0, r.CountTracks(0) - 1 do
     local track = r.GetTrack(0, ti)
     if track ~= bus then
       if r.GetParentTrack(track) then
         skipped_children = skipped_children + 1
-        -- A send here is never renumbered, because setup does not walk folder
-        -- children -- so it keeps publishing into whatever slot it holds, on
-        -- top of whoever owns that slot now. The parent carries this track's
-        -- audio into the room already.
-        local n = #track_send_indices(track)
-        if n > 0 then
-          for _, fx in ipairs(track_send_indices(track)) do
-            r.TrackFX_Delete(track, fx)
-          end
-          cleaned = cleaned + n
-        end
-      elseif placed >= BLUHM_SEND_SLOTS then
-        over = over + 1
+        strip_sends(track)
+      elseif room_skip.get(track) then
+        excluded = excluded + 1
+        strip_sends(track)
       else
-        cleaned = cleaned + room_dedupe_sends(track)
-        local has, fx = track_has_fx_type(track, "room_send")
-        if not has then
-          -- Trust the deletion pass, not the type lookup: if identification is
-          -- what is broken, track_has_fx_type would say "none" on a track that
-          -- already has one and we would add a second.
-          local remaining = track_send_indices(track)
-          if #remaining > 0 then
-            has, fx = true, remaining[1]
-          end
-        end
-        if not has then fx = add_lms_fx(track, "lms_room_send.jsfx") end
-        if fx and fx >= 0 then
-          -- The tap belongs dead last: the room should hear the track the way
-          -- the master hears it, after the amp and the strip.
-          local last = r.TrackFX_GetCount(track) - 1
-          if fx < last then
-            r.TrackFX_CopyToTrack(track, fx, track, last, true)
-            fx = last
-          end
-          -- slider1 is Slot, 1-based in the UI, and JSFX params take raw
-          -- values -- a normalised one rounds to the same slot for everybody.
-          r.TrackFX_SetParam(track, fx, 0, placed + 1)
-          ensure_order_send(track, bus)
-          placed = placed + 1
-        end
+        candidates[#candidates + 1] = track
       end
     end
   end
 
-  return placed, skipped_children, over, cleaned
+  -- Pass 1: honour the seating that already exists.
+  local taken, need = {}, {}
+  for _, track in ipairs(candidates) do
+    cleaned = cleaned + room_dedupe_sends(track)
+    local list = track_send_indices(track)
+    if #list == 0 then
+      need[#need + 1] = track
+    else
+      local fx = list[1]
+      -- slider1 is Slot, 1-based in the UI, and JSFX params take raw values --
+      -- a normalised one rounds to the same slot for everybody.
+      local slot = math.floor(r.TrackFX_GetParam(track, fx, 0) + 0.5)
+      if slot >= 1 and slot <= BLUHM_SEND_SLOTS and not taken[slot] then
+        taken[slot] = true
+        placed = placed + 1
+        room_seat_send(track, fx)
+        ensure_order_send(track, bus)
+      else
+        -- Out of range, or someone earlier already answers to that slot.
+        -- Treat it as unseated and let pass 2 find it a real one.
+        need[#need + 1] = track
+      end
+    end
+  end
+
+  -- Pass 2: the newcomers, into whatever is free.
+  local next_free = 1
+  for _, track in ipairs(need) do
+    while next_free <= BLUHM_SEND_SLOTS and taken[next_free] do
+      next_free = next_free + 1
+    end
+    if next_free > BLUHM_SEND_SLOTS then
+      over = over + 1
+      -- No slot means no send. Leaving one behind with a slot it does not own
+      -- is exactly the collision this pass exists to end.
+      strip_sends(track)
+    else
+      local list = track_send_indices(track)
+      local fx = list[1]
+      if not fx then fx = add_lms_fx(track, "lms_room_send.jsfx") end
+      if fx and fx >= 0 then
+        fx = room_seat_send(track, fx)
+        r.TrackFX_SetParam(track, fx, 0, next_free)
+        ensure_order_send(track, bus)
+        taken[next_free] = true
+        placed = placed + 1
+      end
+    end
+  end
+
+  return placed, skipped_children, over, cleaned, excluded
 end
 
 local function room_verb_enable()
@@ -5130,10 +5385,23 @@ local function room_verb_enable()
 
   if fi and fi >= 0 then
     if fresh_room then
-      r.TrackFX_SetParam(bus, fi, 0, 4)    -- walls
+      -- A big round room. Twelve walls is the most the model builds, and at
+      -- equal width and depth that polygon is inscribed in a circle -- so the
+      -- band stands in a rotunda rather than in the corners of a box, and no
+      -- pair of parallel surfaces is left to flutter between.
+      r.TrackFX_SetParam(bus, fi, 0, 12)   -- walls: a 12-gon, i.e. round
+      r.TrackFX_SetParam(bus, fi, 1, 12)   -- width  m
+      r.TrackFX_SetParam(bus, fi, 2, 12)   -- depth  m -- equal, so it is round
+      r.TrackFX_SetParam(bus, fi, 3, 5)    -- ceiling m
       r.TrackFX_SetParam(bus, fi, 4, 1)    -- wall material
       r.TrackFX_SetParam(bus, fi, 5, 1)    -- floor material
       r.TrackFX_SetParam(bus, fi, 6, 2)    -- ceiling material
+      -- The mic moves in with the room: left at its 2.5 x 3.0 default it would
+      -- be standing against the wall of a 12 m room. Near the middle but not AT
+      -- it -- the exact centre of a symmetric room is the one spot where every
+      -- early reflection arrives at once, which combs.
+      r.TrackFX_SetParam(bus, fi, 10, 6.0) -- mic x
+      r.TrackFX_SetParam(bus, fi, 11, 4.5) -- mic y
       r.TrackFX_SetParam(bus, fi, 14, 50)  -- reverb tail
     end
     -- 100% wet, always: on a return the dry path is the direct sound arriving
@@ -5144,7 +5412,7 @@ local function room_verb_enable()
   end
 
   -- 3. The sends.
-  local placed, skipped_children, over, cleaned = room_place_sends(bus)
+  local placed, skipped_children, over, cleaned, excluded = room_place_sends(bus)
 
   r.PreventUIRefresh(-1)
   r.Undo_EndBlock("Room Verb: build room bus, sends and 100% wet return", -1)
@@ -5153,11 +5421,12 @@ local function room_verb_enable()
 
   r.ShowConsoleMsg(string.format(
     "LMS Room Verb: %s at 100%% wet on '%s'%s, %d source(s) sending, "
-    .. "%d folder child(ren) skipped (their parent carries them)%s%s\n",
+    .. "%d folder child(ren) skipped (their parent carries them)%s%s%s\n",
     fresh_room and "Black In Bluhm added" or "Black In Bluhm moved",
     ROOM_BUS_NAME,
     fresh_bus and " (new bus)" or "",
     placed, skipped_children,
+    excluded > 0 and string.format(", %d left out by you", excluded) or "",
     over > 0 and string.format(", %d track(s) left out -- only %d slots exist",
       over, BLUHM_SEND_SLOTS) or "",
     cleaned > 0 and string.format(", %d stray send(s) removed", cleaned) or ""))
@@ -5267,6 +5536,7 @@ local function room_read_state()
     walls = r.gmem_read(ROOM_STATE + 7) or 4,
     mic_x = r.gmem_read(ROOM_STATE + 8) or 0,
     mic_y = r.gmem_read(ROOM_STATE + 9) or 0,
+    lim_gr = r.gmem_read(ROOM_STATE + 74) or 0,
     slots = {},
   }
   for s = 1, ROOM_SLOTS do
@@ -5515,13 +5785,15 @@ local function draw_room_verb(ctx)
     -- The bus, not the track the room happens to be on: they are the same
     -- once it is a proper return, and different in exactly the legacy case
     -- the banner above is warning about.
-    local placed, skipped, over, cleaned = room_place_sends(find_room_bus() or room)
+    local placed, skipped, over, cleaned, excluded =
+      room_place_sends(find_room_bus() or room)
     r.PreventUIRefresh(-1)
     r.Undo_EndBlock("Room Verb: send new tracks to the room", -1)
     scan_tracks()
     r.ShowConsoleMsg(string.format(
-      "LMS Room Verb: %d source(s) sending, %d folder child(ren) skipped%s%s\n",
+      "LMS Room Verb: %d source(s) sending, %d folder child(ren) skipped%s%s%s\n",
       placed, skipped,
+      excluded > 0 and string.format(", %d left out by you", excluded) or "",
       over > 0 and string.format(", %d left out -- only %d slots exist",
         over, BLUHM_SEND_SLOTS) or "",
       cleaned > 0 and string.format(", %d stray send(s) removed", cleaned) or ""))
@@ -5529,7 +5801,8 @@ local function draw_room_verb(ctx)
   if r.ImGui_IsItemHovered(ctx) then
     r.ImGui_SetTooltip(ctx,
       "Re-walks the track list and gives any top-level track without a Bluhm Send one,\n"
-      .. "re-numbering the slots. Run it after adding tracks.")
+      .. "into whatever slots are free. Tracks already in the room keep the slot and\n"
+      .. "the position they have. Run it after adding tracks.")
   end
 
   r.ImGui_SameLine(ctx)
@@ -5574,6 +5847,24 @@ local function draw_room_verb(ctx)
       st.rt60, st.w, st.d, math.floor(st.walls + 0.5)))
   end
 
+  -- The brick wall on the room's wet path, when it is doing anything. Past a
+  -- decibel or two this is not a reverb setting to tweak but a routing fact:
+  -- too many sources that peak together, which is what a drum kit split into
+  -- stems is. Say which it is rather than leaving a number to be interpreted.
+  if st.lim_gr < -0.1 then
+    r.ImGui_SameLine(ctx)
+    local hard = st.lim_gr < -3.0
+    r.ImGui_PushStyleColor(ctx, r.ImGui_Col_Text(), hard and 0xE6CC88FF or INK_DIM)
+    r.ImGui_Text(ctx, string.format("·  limiting %.1f dB", -st.lim_gr))
+    r.ImGui_PopStyleColor(ctx)
+    if hard and r.ImGui_IsItemHovered(ctx) then
+      r.ImGui_SetTooltip(ctx,
+        "The room is holding its own output down hard. That usually means several\n"
+        .. "sources that peak together — a kit sent in as separate stems rather than\n"
+        .. "through one folder — not a reverb setting. Fix it upstream.")
+    end
+  end
+
   r.ImGui_Spacing(ctx)
   if st.w > 0 then
     draw_room_plan(ctx, st, owners, room, fi)
@@ -5605,6 +5896,95 @@ local function draw_room_verb(ctx)
         s, o.extra + 1))
       r.ImGui_PopStyleColor(ctx)
     end
+  end
+
+  -- ---- The source rail ----
+  --
+  -- Who is in the room, who is not, and one click to change it. Enabling
+  -- proposes a room; this is where you dispose of it. Every project grows a
+  -- track with no business standing in a room -- a click, a reference mix, a
+  -- stem you printed to check something -- and until there was somewhere to
+  -- say so, the only cure was to strip the whole thing and start over, which
+  -- is why the weirdness never seemed to stop coming.
+  --
+  -- Folder children are listed too, greyed, saying who carries them. That
+  -- question -- what happens to a folder of tracks -- has a real answer and
+  -- the tab should show it rather than leave it to be inferred from silence.
+  local bus_now = find_room_bus() or room
+  local used = 0
+  for ti = 0, r.CountTracks(0) - 1 do
+    local t = r.GetTrack(0, ti)
+    if t ~= bus_now and not r.GetParentTrack(t) and not room_skip.get(t)
+       and #track_send_indices(t) > 0 then
+      used = used + 1
+    end
+  end
+
+  r.ImGui_Spacing(ctx)
+  r.ImGui_Separator(ctx)
+  r.ImGui_Text(ctx, "Sources")
+  r.ImGui_SameLine(ctx)
+  r.ImGui_TextDisabled(ctx, string.format("·  %d of %d slots used", used, ROOM_SLOTS))
+
+  local toggle_track = nil
+  for ti = 0, r.CountTracks(0) - 1 do
+    local track = r.GetTrack(0, ti)
+    if track ~= bus_now then
+      local _, tname = r.GetTrackName(track)
+      if tname == "" then tname = string.format("Track %d", ti + 1) end
+      local parent = r.GetParentTrack(track)
+      if parent then
+        local _, pname = r.GetTrackName(parent)
+        r.ImGui_TextDisabled(ctx, string.format("        %s  ·  carried by %s", tname, pname))
+      else
+        local skipped = room_skip.get(track)
+        local list = track_send_indices(track)
+        local slot = nil
+        if #list > 0 then
+          slot = math.floor(r.TrackFX_GetParam(track, list[1], 0) + 0.5)
+        end
+
+        if r.ImGui_SmallButton(ctx, (skipped and "+" or "×") .. "##room_row_" .. ti) then
+          toggle_track = track
+        end
+        if r.ImGui_IsItemHovered(ctx) then
+          r.ImGui_SetTooltip(ctx, skipped
+            and "Put this track back in the room, in the first free slot"
+            or "Take this track out of the room and keep it out")
+        end
+        r.ImGui_SameLine(ctx)
+
+        if skipped then
+          r.ImGui_TextDisabled(ctx, string.format("%s  ·  kept out", tname))
+        elseif slot then
+          r.ImGui_Text(ctx, tname)
+          r.ImGui_SameLine(ctx)
+          r.ImGui_TextDisabled(ctx, string.format("·  slot %d", slot))
+        else
+          r.ImGui_Text(ctx, tname)
+          r.ImGui_SameLine(ctx)
+          r.ImGui_PushStyleColor(ctx, r.ImGui_Col_Text(), 0xE6CC88FF)
+          r.ImGui_Text(ctx, used >= ROOM_SLOTS and "·  no slot left" or "·  not sending yet")
+          r.ImGui_PopStyleColor(ctx)
+        end
+      end
+    end
+  end
+
+  -- Applied after the loop: the toggle changes the track list this loop is
+  -- reading, and re-placing halfway through it would draw half the rail from
+  -- before the change and half from after.
+  if toggle_track then
+    r.Undo_BeginBlock()
+    r.PreventUIRefresh(1)
+    room_skip.set(toggle_track, not room_skip.get(toggle_track))
+    -- Re-place rather than just deleting the send: excluding frees a slot that
+    -- someone waiting can now have, and including needs one found. Sticky
+    -- slots mean nobody already seated is disturbed either way.
+    room_place_sends(bus_now)
+    r.PreventUIRefresh(-1)
+    r.Undo_EndBlock("Room Verb: change who is in the room", -1)
+    scan_tracks()
   end
 
   -- A room that is not a return is the exact fault that made the first band
@@ -5903,6 +6283,9 @@ local function loop()
   flush_db_step_queue()
   KITS.pump()
   process_builder_queue()
+  -- Before the markers: both read the same measure map, and the plugins should
+  -- never be a frame behind this script about where a bar is.
+  mmap.publish()
   sync_song_markers()
 
   local open = draw_main(ctx)

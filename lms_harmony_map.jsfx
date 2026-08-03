@@ -97,7 +97,7 @@ SONG_PARTS    = 30100;  // 16 parts × 8 fields = 128 slots
                         // mod_mode: 0=inherit, 1=force major, 2=force minor
                         // mod_vel: 0=normal, 1=quiet, 2=loud
 SONG_SEQ      = 30300;  // 64 entries: index into SONG_PARTS (255=empty)
-SONG_SEQ_CUM  = 30400;  // 64 entries: cumulative beat offsets (runtime, not saved)
+SONG_SEQ_CUM  = 30400;  // 64 entries: cumulative BAR offsets (runtime, not saved)
 SONG_SEQ_PAT  = 30500;  // 64 entries: resolved pattern index per seq slot (runtime)
 SONG_SEQ_PART = 30600;  // 64 entries: part index per seq slot (runtime, for mod lookup)
 SONG_SEQ_SRC  = 30700;  // 64 entries: original SONG_SEQ index per expanded slot (for UI highlight)
@@ -839,6 +839,18 @@ ts_num > 0 && ts_denom > 0 ? (
   beats_per_measure = 4;
 );
 
+// Where we are in BARS, which is the unit everything below counts in.
+//
+// beat_position is quarter notes since the project start, and dividing it by
+// beats_per_measure is only the bar we are in while one time signature governs
+// the whole project. Change meter partway through and that division drifts by
+// the accumulated difference from the change onward -- the beats come out
+// right and the SECTION PHASE does not, which is a hard thing to hear as a
+// cause. The manager publishes the real measure map; lms_core SECTION 16 reads
+// bar position off it, and falls back to exactly the old division when no map
+// is there, so this plugin alone behaves as it always did.
+bar_position = lms_mmap_qn_to_bar(beat_position, beats_per_measure);
+
 prev_playing = transport_playing;
 transport_playing = (play_state & 1);
 transport_started = transport_playing && !prev_playing;
@@ -868,7 +880,11 @@ _song_mode_eff && transport_playing && song_seq_len > 0 ? (
       _bsppb = PAT_BASE + _bsp_pat * PAT_SIZE;
       _bspns = max(1, (_bsppb+PO_NSTEPS)[0]);
       _bspdur = 0; _bspsi = 0; loop(_bspns, _bspdur += max(1, (_bsppb+PO_BARS)[_bspsi]); _bspsi+=1);
-      _bsp_beats = _bspdur * beats_per_measure;
+      // Bars, straight through: the plugin already stores step lengths in bars
+      // and SONG_SEQ_CUM now carries bars too, so there is nothing to convert.
+      // Turning them into quarter notes here was what tied a section's length
+      // to whatever meter happened to be under the playhead at the time.
+      _bsp_bars = _bspdur;
       // Expand repeats
       _bri = 0;
       loop(_bsp_reps,
@@ -877,7 +893,7 @@ _song_mode_eff && transport_playing && song_seq_len > 0 ? (
           SONG_SEQ_PAT[_sng_len]  = _bsp_pat;
           SONG_SEQ_PART[_sng_len] = _bsp_idx;
           SONG_SEQ_SRC[_sng_len]  = _bsqi;
-          _sng_cum += _bsp_beats;
+          _sng_cum += _bsp_bars;
           _sng_len += 1;
         );
         _bri += 1;
@@ -887,15 +903,15 @@ _song_mode_eff && transport_playing && song_seq_len > 0 ? (
   );
   _sng_len > 0 ? (
     _sng_total = _sng_cum;
-    _sng_cycle = floor(beat_position / _sng_total);
-    _sng_beat  = beat_position - _sng_cycle * _sng_total;
+    _sng_cycle = floor(bar_position / _sng_total);
+    _sng_bar   = bar_position - _sng_cycle * _sng_total;
     _sng_idx = 0; _bsi = 0;
-    loop(_sng_len, _sng_beat >= SONG_SEQ_CUM[_bsi] ? _sng_idx = _bsi; _bsi += 1);
+    loop(_sng_len, _sng_bar >= SONG_SEQ_CUM[_bsi] ? _sng_idx = _bsi; _bsi += 1);
     song_cur_seq = _sng_idx;
     song_cur_src = SONG_SEQ_SRC[_sng_idx];
     song_cur_part_idx = SONG_SEQ_PART[_sng_idx];
     arr_cur_pat = SONG_SEQ_PAT[_sng_idx];
-    play_beat = _sng_beat - SONG_SEQ_CUM[_sng_idx];
+    play_bar = _sng_bar - SONG_SEQ_CUM[_sng_idx];
     arr_seq_ok = 1;
     _smp_base = song_cur_part_idx * SONG_PART_SIZE;
     song_mod_key = SONG_PARTS[_smp_base + 4];
@@ -919,35 +935,50 @@ _song_mode_eff && transport_playing && song_seq_len > 0 ? (
     // next section while DrumBanger is still rendering the previous one, and
     // neither "current" nor "next" then covers where it actually is. Publishing
     // the previous boundary as well covers skew in both directions.
-    hm_sec_cur_beat = _sng_cycle * _sng_total + SONG_SEQ_CUM[_sng_idx];
+    // These are worked out in BARS and published in QUARTER NOTES. The
+    // schedule is a contract with DrumBanger, which compares each boundary
+    // against its own beat_position -- so the boundary has to arrive in the
+    // unit DrumBanger's transport speaks, whatever unit we reason in.
+    hm_sec_cur_beat = lms_mmap_bar_to_qn(
+      _sng_cycle * _sng_total + SONG_SEQ_CUM[_sng_idx], beats_per_measure);
     hm_sec_cur_drum = SONG_SEQ_DRUM[song_cur_src];
 
     _sng_nxt = _sng_idx + 1;
     _sng_nxt >= _sng_len ? (
       // Last section: the next boundary is the top of the following pass
-      hm_sec_nxt_beat = (_sng_cycle + 1) * _sng_total;
+      hm_sec_nxt_beat = lms_mmap_bar_to_qn(
+        (_sng_cycle + 1) * _sng_total, beats_per_measure);
       hm_sec_nxt_drum = SONG_SEQ_DRUM[SONG_SEQ_SRC[0]];
     ) : (
-      hm_sec_nxt_beat = _sng_cycle * _sng_total + SONG_SEQ_CUM[_sng_nxt];
+      hm_sec_nxt_beat = lms_mmap_bar_to_qn(
+        _sng_cycle * _sng_total + SONG_SEQ_CUM[_sng_nxt], beats_per_measure);
       hm_sec_nxt_drum = SONG_SEQ_DRUM[SONG_SEQ_SRC[_sng_nxt]];
     );
 
     _sng_prv = _sng_idx - 1;
     _sng_prv < 0 ? (
-      // Wrap back into the previous pass through the song
-      hm_sec_prv_beat = (_sng_cycle - 1) * _sng_total + SONG_SEQ_CUM[_sng_len - 1];
+      // Wrap back into the previous pass through the song. Tested for being
+      // before the start in BARS, before the conversion: bar 0 is quarter note
+      // 0, so the two agree on the sign, and testing the bar is testing the
+      // thing the sentinel actually means.
+      _sng_prv_bar = (_sng_cycle - 1) * _sng_total + SONG_SEQ_CUM[_sng_len - 1];
       hm_sec_prv_drum = SONG_SEQ_DRUM[SONG_SEQ_SRC[_sng_len - 1]];
       // First pass: nothing precedes the start of the song
-      hm_sec_prv_beat < 0 ? (hm_sec_prv_beat = -1; hm_sec_prv_drum = 0;);
+      _sng_prv_bar < 0 ? (
+        hm_sec_prv_beat = -1; hm_sec_prv_drum = 0;
+      ) : (
+        hm_sec_prv_beat = lms_mmap_bar_to_qn(_sng_prv_bar, beats_per_measure);
+      );
     ) : (
-      hm_sec_prv_beat = _sng_cycle * _sng_total + SONG_SEQ_CUM[_sng_prv];
+      hm_sec_prv_beat = lms_mmap_bar_to_qn(
+        _sng_cycle * _sng_total + SONG_SEQ_CUM[_sng_prv], beats_per_measure);
       hm_sec_prv_drum = SONG_SEQ_DRUM[SONG_SEQ_SRC[_sng_prv]];
     );
   ) : (
     song_cur_seq = -1; song_cur_src = -1;
     arr_cur_pat = -1;
     arr_seq_ok = 0;
-    play_beat = beat_position;
+    play_bar = bar_position;
     song_mod_key = 0; song_mod_mode = 0; song_mod_vel = 0; song_mod_arp = 0; song_mod_oct = 0;
     song_mod_arp = 0; song_mod_oct = 0;
     hm_sec_prv_beat = -1; hm_sec_prv_drum = 0;
@@ -957,7 +988,7 @@ _song_mode_eff && transport_playing && song_seq_len > 0 ? (
 ) : (
   // No song mode: simple playback from current pattern
   arr_seq_ok = 1;
-  play_beat = beat_position;
+  play_bar = bar_position;
   arr_cur_pat = -1;
   hm_sec_prv_beat = -1; hm_sec_prv_drum = 0;
   hm_sec_cur_beat = -1; hm_sec_cur_drum = 0;
@@ -998,17 +1029,20 @@ loop(num_steps,
   total_bars_sum += _dur;
   _si += 1;
 );
-total_beats = beats_per_measure * total_bars_sum;
+// A pattern's length is the bars its steps add up to. It was multiplied out
+// into quarter notes here, which made the same pattern a different length
+// depending on the meter under the playhead.
+total_pat_bars = total_bars_sum;
 
-// Find which step we're in based on beat position
-beats_per_measure > 0 && transport_playing ? (
-  total_beats > 0 ? (
-    pattern_cycle = floor(play_beat / total_beats);
-    beat_in_pattern = play_beat - pattern_cycle * total_beats;
+// Find which step we're in based on bar position
+transport_playing ? (
+  total_pat_bars > 0 ? (
+    pattern_cycle = floor(play_bar / total_pat_bars);
+    bar_in_pattern = play_bar - pattern_cycle * total_pat_bars;
   ) : (
-    beat_in_pattern = 0;
+    bar_in_pattern = 0;
   );
-  cur_bar_in_pattern = floor(beat_in_pattern / beats_per_measure);
+  cur_bar_in_pattern = floor(bar_in_pattern);
   cur_bar_in_pattern = max(0, min(total_bars_sum - 1, cur_bar_in_pattern));
 
   // Map bar position to step index
@@ -1035,15 +1069,17 @@ _step_subdiv = max(1, P_SUBDIV[cur_step]);
 _step_subdiv < 1 ? _step_subdiv = 1;
 
 // Beat position within this step
-_step_start_beat = _step_start_bar * beats_per_measure;
-_step_dur_beats = _step_dur_bars * beats_per_measure;
-_beat_in_step = beat_in_pattern - _step_start_beat;
-_beat_in_step < 0 ? _beat_in_step = 0;
+// All in bars now, and everything below this is a ratio of one to another --
+// how far into the step we are, over how long the step is -- so the sub-beat
+// grid comes out identical while the meter holds, and stays correct across a
+// change instead of sliding with it.
+_bar_in_step = bar_in_pattern - _step_start_bar;
+_bar_in_step < 0 ? _bar_in_step = 0;
 
 // Current sub-beat index
-_sub_beat_dur = _step_dur_beats / _step_subdiv;
+_sub_beat_dur = _step_dur_bars / _step_subdiv;
 _sub_beat_dur > 0 ? (
-  cur_sub = floor(_beat_in_step / _sub_beat_dur);
+  cur_sub = floor(_bar_in_step / _sub_beat_dur);
   cur_sub = max(0, min(_step_subdiv - 1, cur_sub));
 ) : (
   cur_sub = 0;
