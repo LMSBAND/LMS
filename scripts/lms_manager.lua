@@ -858,10 +858,9 @@ local rename_track_idx = nil
 local rename_buf = ""
 local rename_focus = false
 
--- Send FX context menu state
-local send_fx_src_track = nil
-local send_fx_src_tidx = nil
-local send_fx_src_name = ""
+-- Which track the Overview right-click menu is acting on. One table rather
+-- than three top-level locals; the main chunk is near Lua's 200-local ceiling.
+local ov_menu = {track = nil, name = nil, idx = nil}
 
 local function draw_status_dot(ctx, alive)
   local cx, cy = r.ImGui_GetCursorScreenPos(ctx)
@@ -1042,13 +1041,9 @@ local function organize_all_tracks()
   r.ShowConsoleMsg("LMS Manager: Organized FX on all tracks\n")
 end
 
-local function copy_fx_chain(src_track, dst_track)
-  local src_fx = r.TrackFX_GetCount(src_track)
-  for fi = 0, src_fx - 1 do
-    r.TrackFX_CopyToTrack(src_track, fi, dst_track, fi, false)
-  end
-  scan_tracks()
-end
+-- copy_fx_chain lived here: copy every FX from one track onto another. Both
+-- callers were "Send FX to...", in the Overview right-click and again in the
+-- Broadcast one, and chains replaced them -- same copy, except it keeps.
 
 local function colorize_all_tracks()
   local num = r.CountTracks(0)
@@ -1419,6 +1414,172 @@ return {
 }
 end)()
 
+-- ---- Chains ----
+--
+-- A scene is a whole project; a chain is one track's FX with every parameter.
+-- Saved from Overview, applied from Overview or Track Setup -- the same shape
+-- SCENES already has, and wrapped the same way for the same reason: one local
+-- out here, its whole budget inside.
+--
+-- Stored as REAPER's own .RfxChain under FXChains/LMS, not as a private
+-- format. Same work either way, and it buys two things a custom file cannot:
+-- the parameters come across exactly, because they are copied as REAPER's own
+-- chunk rather than read back one at a time through TrackFX_GetParam; and the
+-- chains show up in REAPER's FX browser, so they still work with this script
+-- closed.
+local CHAINS = (function()
+local CHAIN_DIR = r.GetResourcePath() .. "/FXChains/LMS"
+
+local function split_lines(s)
+  local out = {}
+  for ln in (s .. "\n"):gmatch("(.-)\n") do out[#out + 1] = ln end
+  -- The trailing empty line the pattern above always produces.
+  if out[#out] == "" then out[#out] = nil end
+  return out
+end
+
+-- The <FXCHAIN ... > block inside a track chunk, as line numbers.
+--
+-- Counted by nesting depth rather than found by pattern, because the chain is
+-- full of lines that look exactly like its end: a JS plugin's own block closes
+-- with a bare ">" too, and serialised code sits inside that. Matching the
+-- first ">" after <FXCHAIN would cut the chain off at its first plugin.
+--
+-- FXCHAIN_REC is the input-FX chain and deliberately does not match: it is a
+-- different chain and copying it here would silently move record FX around.
+local function find_fxchain(lines)
+  local depth, start_i, open_depth = 0, nil, nil
+  for i, ln in ipairs(lines) do
+    local t = ln:match("^%s*(.-)%s*$")
+    if t:sub(1, 1) == "<" then
+      depth = depth + 1
+      if not start_i and (t == "<FXCHAIN" or t:match("^<FXCHAIN%s")) then
+        start_i, open_depth = i, depth
+      end
+    elseif t == ">" then
+      if start_i and depth == open_depth then return start_i, i end
+      depth = depth - 1
+    end
+  end
+  return nil
+end
+
+-- Every FX in a chain is introduced by its own BYPASS line, so this counts
+-- plugins without having to know one plugin format from another.
+local function count_fx(body)
+  local n = 0
+  for ln in body:gmatch("[^\n]+") do
+    if ln:match("^%s*BYPASS%s") then n = n + 1 end
+  end
+  return n
+end
+
+local function chain_list()
+  r.RecursiveCreateDirectory(CHAIN_DIR, 0)
+  local out = {}
+  local i = 0
+  while true do
+    local f = r.EnumerateFiles(CHAIN_DIR, i)
+    if not f then break end
+    if f:lower():match("%.rfxchain$") then
+      out[#out + 1] = {file = f, name = f:gsub("%.[Rr][Ff][Xx][Cc][Hh][Aa][Ii][Nn]$", "")}
+    end
+    i = i + 1
+  end
+  table.sort(out, function(a, b) return a.name:lower() < b.name:lower() end)
+  return out
+end
+
+local function chain_save(track, name)
+  if not track then return false, "No track" end
+  name = (name or ""):gsub("[^%w%-%_ ]", "_"):gsub("^%s+", ""):gsub("%s+$", "")
+  if name == "" then return false, "Give the chain a name" end
+
+  local ok, chunk = r.GetTrackStateChunk(track, "", false)
+  if not ok then return false, "Could not read that track" end
+  local lines = split_lines(chunk)
+  local s, e = find_fxchain(lines)
+  if not s or e <= s + 1 then return false, "That track has no FX to save" end
+
+  -- An .RfxChain holds what is INSIDE the block, without the <FXCHAIN wrapper.
+  local body = table.concat(lines, "\n", s + 1, e - 1)
+
+  r.RecursiveCreateDirectory(CHAIN_DIR, 0)
+  local path = CHAIN_DIR .. "/" .. name .. ".RfxChain"
+  local fh = io.open(path, "w")
+  if not fh then return false, "Could not write " .. path end
+  fh:write(body, "\n")
+  fh:close()
+  return true, string.format("Saved %d plugin(s) as \"%s\"", count_fx(body), name)
+end
+
+-- replace = true swaps the track's FX for this chain; false adds it on the end
+-- of whatever is already there.
+local function chain_apply(track, filename, replace)
+  if not track then return false, "No track" end
+  local fh = io.open(CHAIN_DIR .. "/" .. filename, "r")
+  if not fh then return false, "Could not open " .. filename end
+  local body = fh:read("*a")
+  fh:close()
+  body = body:gsub("%s+$", "")
+  if body == "" then return false, filename .. " is empty" end
+
+  local ok, chunk = r.GetTrackStateChunk(track, "", false)
+  if not ok then return false, "Could not read that track" end
+  local lines = split_lines(chunk)
+  local s, e = find_fxchain(lines)
+  local body_lines = split_lines(body)
+
+  -- Copied by index rather than through table.unpack: a track chunk carrying a
+  -- couple of JS plugins runs to thousands of lines, and unpacking that many
+  -- values at once overflows the Lua stack outright.
+  local out = {}
+  local function copy(from, to)
+    for i = from, to do out[#out + 1] = lines[i] end
+  end
+  local function emit(t)
+    for _, l in ipairs(t) do out[#out + 1] = l end
+  end
+
+  if s and not replace then
+    -- Onto the end of the existing chain: everything up to the closing ">",
+    -- then the new plugins, then that ">".
+    copy(1, e - 1)
+    emit(body_lines)
+    copy(e, #lines)
+  elseif s then
+    copy(1, s)
+    emit(body_lines)
+    copy(e, #lines)
+  else
+    -- No chain at all. It belongs before the track's items, not after them:
+    -- REAPER writes FXCHAIN ahead of <ITEM, and put after, some versions
+    -- quietly drop it.
+    local at = #lines
+    for i, ln in ipairs(lines) do
+      if ln:match("^%s*<ITEM") then at = i; break end
+    end
+    copy(1, at - 1)
+    emit({"<FXCHAIN"})
+    emit(body_lines)
+    emit({">"})
+    copy(at, #lines)
+  end
+
+  if not r.SetTrackStateChunk(track, table.concat(out, "\n"), false) then
+    return false, "REAPER rejected the chain"
+  end
+  return true, string.format("%s %d plugin(s) from \"%s\"",
+    replace and "Swapped in" or "Added", count_fx(body),
+    filename:gsub("%.[Rr][Ff][Xx][Cc][Hh][Aa][Ii][Nn]$", ""))
+end
+
+return {
+  dir = CHAIN_DIR, list = chain_list, save = chain_save, apply = chain_apply,
+  msg = nil, msg_ok = true, files = nil,
+}
+end)()
+
 local function draw_overview(ctx)
   -- Whole-project actions. These live here rather than buried in Broadcast and
   -- Track Setup because they all operate on the track list this tab shows.
@@ -1465,6 +1626,13 @@ local function draw_overview(ctx)
   if SCENES.msg then
     r.ImGui_PushStyleColor(ctx, r.ImGui_Col_Text(), SCENES.msg_ok and 0x66DD88FF or 0xFF8866FF)
     r.ImGui_TextWrapped(ctx, SCENES.msg)
+    r.ImGui_PopStyleColor(ctx)
+  end
+  -- Chains are saved and swapped from the right-click menu on a track row, so
+  -- this is where what happened comes back -- the menu itself is gone by then.
+  if CHAINS.msg then
+    r.ImGui_PushStyleColor(ctx, r.ImGui_Col_Text(), CHAINS.msg_ok and 0x66DD88FF or 0xFF8866FF)
+    r.ImGui_TextWrapped(ctx, CHAINS.msg)
     r.ImGui_PopStyleColor(ctx)
   end
   if r.ImGui_IsItemHovered(ctx) then
@@ -1554,10 +1722,10 @@ local function draw_overview(ctx)
     -- it, a collapsed track was inert: no right-click menu, no double-click
     -- rename, for no reason anyone could see.
     if r.ImGui_IsItemClicked(ctx, 1) and tidx >= 0 then
-      send_fx_src_track = tinfo.track
-      send_fx_src_tidx = tidx
-      send_fx_src_name = tinfo.track_name
-      r.ImGui_OpenPopup(ctx, "##send_fx_popup")
+      ov_menu.track = tinfo.track
+      ov_menu.name = tinfo.track_name
+      ov_menu.idx = tidx
+      r.ImGui_OpenPopup(ctx, "##ov_track_menu")
     end
 
     if r.ImGui_IsItemHovered(ctx) and r.ImGui_IsMouseDoubleClicked(ctx, 0) and tidx >= 0 then
@@ -1679,23 +1847,61 @@ local function draw_overview(ctx)
     end
   end
 
-  -- Send FX popup — lists all project tracks as destinations
-  if r.ImGui_BeginPopup(ctx, "##send_fx_popup") then
-    r.ImGui_Text(ctx, "Send FX from: " .. send_fx_src_name)
+  -- Right-clicking a track header used to open one thing: a list of other
+  -- tracks to copy this track's FX onto. Chains do that and keep it, so this
+  -- is the chain menu now.
+  if r.ImGui_BeginPopup(ctx, "##ov_track_menu") then
+    r.ImGui_Text(ctx, ov_menu.name or "?")
     r.ImGui_Separator(ctx)
-    local num_tracks = r.CountTracks(0)
-    for ti = 0, num_tracks - 1 do
-      if ti ~= send_fx_src_tidx then
-        local dst_track = r.GetTrack(0, ti)
-        local _, dst_name = r.GetTrackName(dst_track)
-        local label = string.format("T%d: %s", ti + 1, dst_name)
-        if r.ImGui_MenuItem(ctx, label) then
-          copy_fx_chain(send_fx_src_track, dst_track)
-          send_fx_src_track = nil
-          send_fx_src_tidx = nil
-        end
+
+    -- REAPER's own prompt rather than an ImGui field: a menu closes the moment
+    -- you click anything in it, so a text box in here would be gone before it
+    -- could be typed into.
+    if r.ImGui_MenuItem(ctx, "Save FX chain as...") then
+      local ok, name = r.GetUserInputs("Save FX chain", 1,
+        "Chain name:,extrawidth=180", ov_menu.name or "chain")
+      if ok then
+        CHAINS.msg_ok, CHAINS.msg = CHAINS.save(ov_menu.track, name)
+        CHAINS.files = nil
       end
     end
+
+    -- Listed fresh on open rather than cached: a chain saved a moment ago
+    -- should be in here, and this menu is built only while it is on screen.
+    local saved = CHAINS.list()
+    if #saved > 0 then
+      if r.ImGui_BeginMenu(ctx, "Swap to chain...") then
+        for _, c in ipairs(saved) do
+          if r.ImGui_MenuItem(ctx, c.name) then
+            r.Undo_BeginBlock()
+            CHAINS.msg_ok, CHAINS.msg = CHAINS.apply(ov_menu.track, c.file, true)
+            r.Undo_EndBlock("LMS: swap to chain " .. c.name, -1)
+            scan_tracks()
+          end
+        end
+        r.ImGui_EndMenu(ctx)
+      end
+      if r.ImGui_BeginMenu(ctx, "Add chain...") then
+        for _, c in ipairs(saved) do
+          if r.ImGui_MenuItem(ctx, c.name) then
+            r.Undo_BeginBlock()
+            CHAINS.msg_ok, CHAINS.msg = CHAINS.apply(ov_menu.track, c.file, false)
+            r.Undo_EndBlock("LMS: add chain " .. c.name, -1)
+            scan_tracks()
+          end
+        end
+        r.ImGui_EndMenu(ctx)
+      end
+    else
+      r.ImGui_TextDisabled(ctx, "No saved chains yet")
+    end
+
+    r.ImGui_Separator(ctx)
+    if r.ImGui_MenuItem(ctx, "Organize FX (gate > pedals > amp > tone > strip)") then
+      organize_track_fx(ov_menu.track)
+      scan_tracks()
+    end
+
     r.ImGui_EndPopup(ctx)
   end
 end
@@ -1849,26 +2055,59 @@ local function draw_broadcast(ctx)
     r.ImGui_Text(ctx, ctx_menu_track_name or "?")
     r.ImGui_Separator(ctx)
 
-    if r.ImGui_BeginMenu(ctx, "Send FX to...") then
-      local num_tracks = r.CountTracks(0)
-      for ti = 0, num_tracks - 1 do
-        local track = r.GetTrack(0, ti)
-        local _, tname = r.GetTrackName(track)
-        if ti ~= ctx_menu_track_idx then
-          if r.ImGui_MenuItem(ctx, tname .. "  [" .. (ti + 1) .. "]") then
-            copy_fx_chain(ctx_menu_track, track)
-            r.ShowConsoleMsg(string.format("LMS Manager: Copied FX from '%s' to '%s'\n",
-              ctx_menu_track_name, tname))
-          end
-        end
-      end
-      r.ImGui_EndMenu(ctx)
-    end
-
+    -- "Send FX to..." used to live here as well as on the track row's own Send
+    -- FX button, which is the same action reached two ways. Chains cover
+    -- copying a rig around now, and better -- they keep it -- so the duplicate
+    -- is gone. The row button stays for the one-step track-to-track case.
     if r.ImGui_MenuItem(ctx, "Organize FX (gate > pedals > amp > tone > strip)") then
       organize_track_fx(ctx_menu_track)
       scan_tracks()
       r.ShowConsoleMsg(string.format("LMS Manager: Organized FX on '%s'\n", ctx_menu_track_name))
+    end
+
+    -- ---- Chains ----
+    r.ImGui_Separator(ctx)
+
+    -- REAPER's own prompt rather than an ImGui field: a menu closes the moment
+    -- you click anything in it, so a text box living in here would be gone
+    -- before it could be typed into.
+    if r.ImGui_MenuItem(ctx, "Save FX chain as...") then
+      local ok, name = r.GetUserInputs("Save FX chain", 1,
+        "Chain name:,extrawidth=180", ctx_menu_track_name or "chain")
+      if ok then
+        CHAINS.msg_ok, CHAINS.msg = CHAINS.save(ctx_menu_track, name)
+        CHAINS.files = nil
+      end
+    end
+
+    -- Listed fresh on open rather than cached: a chain saved a moment ago
+    -- should be in here, and this menu is built only while it is on screen.
+    local saved = CHAINS.list()
+    if #saved > 0 then
+      if r.ImGui_BeginMenu(ctx, "Swap to chain...") then
+        for _, c in ipairs(saved) do
+          if r.ImGui_MenuItem(ctx, c.name) then
+            r.Undo_BeginBlock()
+            CHAINS.msg_ok, CHAINS.msg = CHAINS.apply(ctx_menu_track, c.file, true)
+            r.Undo_EndBlock("LMS: swap to chain " .. c.name, -1)
+            scan_tracks()
+          end
+        end
+        r.ImGui_EndMenu(ctx)
+      end
+      if r.ImGui_BeginMenu(ctx, "Add chain...") then
+        for _, c in ipairs(saved) do
+          if r.ImGui_MenuItem(ctx, c.name) then
+            r.Undo_BeginBlock()
+            CHAINS.msg_ok, CHAINS.msg = CHAINS.apply(ctx_menu_track, c.file, false)
+            r.Undo_EndBlock("LMS: add chain " .. c.name, -1)
+            scan_tracks()
+          end
+        end
+        r.ImGui_EndMenu(ctx)
+      end
+    else
+      r.ImGui_TextDisabled(ctx, "No saved chains yet")
     end
 
     r.ImGui_EndPopup(ctx)
@@ -2931,25 +3170,23 @@ end
 
 -- ---- Harmony Map Tab ----
 
-local hm_edit_step = 0
-local hm_chord_popup_open = false
-local hm_song_view = false  -- song structure panel open
-local hm_seq_drag_src = -1
-local hm_builder_open = false
-local hm_markers_dirty = false
+-- Harmony Map's UI state, grouped for the same reason as `setup` above.
+-- hm_state stays separate: that is the plugin's broadcast mirror, not UI.
+local hm_ui = {edit_step = 0, markers_dirty = false, cmd_queue = {},
+               builder_queue = nil, hold = {active = false, s = 0, e = 0},
+               nav = nil}
 
 -- Song command FIFO: one command processed per @block (~1ms)
 -- Queue ensures rapid-fire commands from Lua don't clobber each other
-local hm_cmd_queue = {}
 
 local function hm_song_cmd(opcode, a1, a2, a3)
-  table.insert(hm_cmd_queue, {opcode, a1 or 0, a2 or 0, a3 or 0})
+  table.insert(hm_ui.cmd_queue, {opcode, a1 or 0, a2 or 0, a3 or 0})
 end
 
 local function flush_hm_cmd_queue()
-  if #hm_cmd_queue == 0 then return end
+  if #hm_ui.cmd_queue == 0 then return end
   if r.gmem_read(960330) ~= 0 then return end  -- previous cmd not yet consumed
-  local cmd = table.remove(hm_cmd_queue, 1)
+  local cmd = table.remove(hm_ui.cmd_queue, 1)
   r.gmem_write(960331, cmd[2])
   r.gmem_write(960332, cmd[3])
   r.gmem_write(960333, cmd[4])
@@ -3088,7 +3325,6 @@ local SONG_PRESETS = {
   }},
 }
 
-local hm_builder_queue = nil
 
 local function apply_song_preset(preset)
   -- All commands go into the FIFO — they'll be sent one per frame
@@ -3111,14 +3347,14 @@ local function apply_song_preset(preset)
   end
   -- Defer chord writing until structure commands drain
   local key_root = math.floor(hm_state.key_root or 0)
-  hm_builder_queue = {preset = preset, key = key_root}
+  hm_ui.builder_queue = {preset = preset, key = key_root}
 end
 
 local function process_builder_queue()
-  if not hm_builder_queue then return end
-  if #hm_cmd_queue > 0 then return end  -- wait for song FIFO to drain
+  if not hm_ui.builder_queue then return end
+  if #hm_ui.cmd_queue > 0 then return end  -- wait for song FIFO to drain
 
-  local q = hm_builder_queue
+  local q = hm_ui.builder_queue
   local preset = q.preset
 
   -- Initialize chord writing state
@@ -3168,8 +3404,8 @@ local function process_builder_queue()
     -- Pattern switch needs a frame to settle
     if cmd[1] == 960095 then q.settle = 2 end
   else
-    hm_markers_dirty = true
-    hm_builder_queue = nil
+    hm_ui.markers_dirty = true
+    hm_ui.builder_queue = nil
   end
 end
 
@@ -3212,8 +3448,6 @@ local HM_MAX_SONG_SEQ = 64      -- MAX_SONG_SEQ, jsfx:108
 local HM_PAT_STRUCT = 975000    -- COND_PAT_STRUCT: 16 patterns, stride 80
 local HM_NAV_GRACE = 2.0
 
-local hm_hold = {active = false, s = 0, e = 0}
-local hm_nav = nil
 
 -- Where a bar sits on the timeline.
 --
@@ -3348,9 +3582,9 @@ local function hm_song_nav(step)
   -- for a short grace after a jump, navigate from where we SENT the playhead
   -- rather than from where it still is. Once it lands, or once the grace runs
   -- out, this reads the same as the live position again.
-  if hm_nav and (r.time_precise() - hm_nav.t) < HM_NAV_GRACE
-     and not (bar >= hm_nav.s and bar < hm_nav.e) then
-    idx, cycle = hm_nav.idx, hm_nav.cycle
+  if hm_ui.nav and (r.time_precise() - hm_ui.nav.t) < HM_NAV_GRACE
+     and not (bar >= hm_ui.nav.s and bar < hm_ui.nav.e) then
+    idx, cycle = hm_ui.nav.idx, hm_ui.nav.cycle
   end
 
   idx = idx + step
@@ -3380,15 +3614,15 @@ end
 -- than trusted to a flag, so switching repeat off in REAPER un-lights the
 -- button instead of leaving it lying.
 local function hm_hold_live()
-  if not hm_hold.active then return false end
+  if not hm_ui.hold.active then return false end
   if r.GetSetRepeat(-1) ~= 1 then return false end
   local s, e = r.GetSet_LoopTimeRange(false, true, 0, 0, false)
-  return math.abs(s - hm_hold.s) < 1e-6 and math.abs(e - hm_hold.e) < 1e-6
+  return math.abs(s - hm_ui.hold.s) < 1e-6 and math.abs(e - hm_ui.hold.e) < 1e-6
 end
 
 local function hm_release_hold()
   r.GetSetRepeat(0)
-  hm_hold.active = false
+  hm_ui.hold.active = false
 end
 
 -- Set the loop the way the transport already does it: time selection, loop
@@ -3405,12 +3639,12 @@ local function hm_apply_loop(sb, eb, engage, nav)
   r.GetSet_LoopTimeRange(true, true, st, et, false)
   if engage then
     r.GetSetRepeat(1)
-    hm_hold.active, hm_hold.s, hm_hold.e = true, st, et
+    hm_ui.hold.active, hm_ui.hold.s, hm_ui.hold.e = true, st, et
   end
   if nav then
-    hm_nav = {idx = nav.idx, cycle = nav.cycle, s = sb, e = eb, t = r.time_precise()}
+    hm_ui.nav = {idx = nav.idx, cycle = nav.cycle, s = sb, e = eb, t = r.time_precise()}
   else
-    hm_nav = nil
+    hm_ui.nav = nil
   end
   -- Travel only if there is somewhere to travel to. Prev/Next always land
   -- somewhere else, so they always move; pressing Hold three bars into a
@@ -3506,8 +3740,8 @@ function mmap.publish()
 end
 
 local function sync_song_markers()
-  if not hm_markers_dirty then return end
-  hm_markers_dirty = false
+  if not hm_ui.markers_dirty then return end
+  hm_ui.markers_dirty = false
 
   local tl = hm_song_timeline()
   if not tl then return end
@@ -3800,7 +4034,7 @@ local function draw_harmony(ctx)
   if held then
     r.ImGui_PushStyleColor(ctx, r.ImGui_Col_Button(), 0xCC8833FF)
   end
-  if r.ImGui_Button(ctx, held and "HOLDING##hm_hold" or "Pattern Hold##hm_hold") then
+  if r.ImGui_Button(ctx, held and "HOLDING##hm_ui.hold" or "Pattern Hold##hm_ui.hold") then
     if held then
       hm_release_hold()
     else
@@ -3870,7 +4104,7 @@ local function draw_harmony(ctx)
     local chord = hm_state.chords[i]
     local is_playing = (i == cur_step and transport == 1)
     local is_filled = chord and chord.root >= 0 and chord.root < 12
-    local is_selected = (i == hm_edit_step)
+    local is_selected = (i == hm_ui.edit_step)
 
     -- Cell background
     local bg
@@ -3902,7 +4136,7 @@ local function draw_harmony(ctx)
     -- Click detection
     r.ImGui_SetCursorScreenPos(ctx, x, y)
     if r.ImGui_InvisibleButton(ctx, "##hmcell_" .. i, cell_w, cell_h) then
-      hm_edit_step = i
+      hm_ui.edit_step = i
       -- One selection, not two. The plugin computes its suggestion map from
       -- its own Edit Bar, so selecting a step here moves that too -- otherwise
       -- the graph below answers for a step you are not looking at.
@@ -3919,7 +4153,7 @@ local function draw_harmony(ctx)
 
   -- === CHORD EDITOR (for selected step) ===
   r.ImGui_Spacing(ctx)
-  r.ImGui_Text(ctx, string.format("Step %d:", hm_edit_step + 1))
+  r.ImGui_Text(ctx, string.format("Step %d:", hm_ui.edit_step + 1))
   r.ImGui_SameLine(ctx)
 
   -- The suggestion map, from the plugin's own theory. This is the primary way
@@ -3931,7 +4165,7 @@ local function draw_harmony(ctx)
     -- own chord when that step is empty -- which is what the plugin falls back
     -- to. Saying "previous" when it is really the tonic would be a small lie
     -- in the one place you look to get your bearings.
-    local prev_step = hm_edit_step > 0 and (hm_edit_step - 1) or 0
+    local prev_step = hm_ui.edit_step > 0 and (hm_ui.edit_step - 1) or 0
     local prev_chord = hm_state.chords[prev_step]
     local prev_filled = prev_chord and prev_chord.root >= 0 and prev_chord.root < 12
     local src_desc = prev_filled
@@ -3941,20 +4175,20 @@ local function draw_harmony(ctx)
 
     local picked = draw_conn_graph(ctx, conn_src, conn_list, src_desc)
     if picked then
-      r.gmem_write(960091, hm_edit_step)
+      r.gmem_write(960091, hm_ui.edit_step)
       r.gmem_write(960092, picked.qual + 1)
       r.gmem_write(960090, picked.root + 1)
     end
     r.ImGui_TextDisabled(ctx,
       "suggestions from " .. chord_label(conn_src.root, conn_src.qual)
-      .. " — click one to put it on step " .. (hm_edit_step + 1))
+      .. " — click one to put it on step " .. (hm_ui.edit_step + 1))
     r.ImGui_Spacing(ctx)
   end
 
   -- Root + Quality combined editor
   -- Clicking a root sets the chord immediately (defaults to maj if step was empty)
   -- Clicking a quality changes quality of the existing chord
-  local cur_chord = hm_state.chords[hm_edit_step]
+  local cur_chord = hm_state.chords[hm_ui.edit_step]
   local cur_root = cur_chord and cur_chord.root or -1
   local cur_qual = cur_chord and cur_chord.qual or 0
   local is_filled_step = cur_root >= 0 and cur_root < 12
@@ -3985,7 +4219,7 @@ local function draw_harmony(ctx)
       -- real. In the key you get that degree's own chord; out of it you get a
       -- dominant seventh, which is the tritone a passing chord is usually
       -- reaching for.
-      r.gmem_write(960091, hm_edit_step)
+      r.gmem_write(960091, hm_ui.edit_step)
       r.gmem_write(960092, want_qual + 1)
       r.gmem_write(960090, n + 1)
     end
@@ -4017,12 +4251,12 @@ local function draw_harmony(ctx)
     local is_active = is_filled_step and cur_qual == q
     if is_active then r.ImGui_PushStyleColor(ctx, r.ImGui_Col_Button(), 0x44AA44FF) end
     if r.ImGui_SmallButton(ctx, label .. "##hmqual" .. q) then
-      r.gmem_write(960091, hm_edit_step)
+      r.gmem_write(960091, hm_ui.edit_step)
       r.gmem_write(960092, q + 1)
       -- If step had no root yet, default to the current key root
       if not is_filled_step then
         local kr = math.floor(hm_state.key_root or 0)
-        r.gmem_write(960091, hm_edit_step)
+        r.gmem_write(960091, hm_ui.edit_step)
         r.gmem_write(960090, kr + 1)
       end
     end
@@ -4033,10 +4267,10 @@ local function draw_harmony(ctx)
 
   -- Clear stays out in the open: it is not a manual alternative to anything,
   -- it is how you undo a chord you did not want.
-  local cur_chord2 = hm_state.chords[hm_edit_step]
+  local cur_chord2 = hm_state.chords[hm_ui.edit_step]
   if cur_chord2 and cur_chord2.root >= 0 and cur_chord2.root < 12 then
     if r.ImGui_SmallButton(ctx, "Clear Step##hmclr") then
-      r.gmem_write(960097, hm_edit_step + 1)
+      r.gmem_write(960097, hm_ui.edit_step + 1)
     end
   end
 
@@ -4070,7 +4304,7 @@ local function draw_harmony(ctx)
   end
   r.ImGui_SameLine(ctx)
   if r.ImGui_Button(ctx, "Sync Markers##hm_markers") then
-    hm_markers_dirty = true
+    hm_ui.markers_dirty = true
   end
 
   -- Song builder popup
@@ -4906,9 +5140,9 @@ end
 
 -- ---- Track Setup Tab ----
 
-local setup_selected = {}
-local setup_track_name = ""
-local setup_track_count = 1
+-- Track Setup's UI state, on one table rather than three top-level locals.
+-- The main chunk is at Lua's 200-local ceiling; see the note above SCENES.
+local setup = {selected = {}, track_name = "", track_count = 1}
 
 
 local CAT_ORDER_SETUP = {"amp", "mix", "comp", "gate", "fx", "reverb", "pitch", "drum", "synth", "seq"}
@@ -4921,7 +5155,7 @@ local CAT_ORDER_SETUP = {"amp", "mix", "comp", "gate", "fx", "reverb", "pitch", 
 local function setup_selection_in_chain_order()
   local picked = {}
   for type_id, info in pairs(TYPE_REGISTRY) do
-    if setup_selected[type_id] and info.jsfx then
+    if setup.selected[type_id] and info.jsfx then
       picked[#picked + 1] = {
         type_id = type_id,
         jsfx = info.jsfx,
@@ -5007,9 +5241,9 @@ local function draw_track_setup(ctx)
       r.ImGui_PushStyleColor(ctx, ColHeader, color)
       if r.ImGui_CollapsingHeader(ctx, cat:upper() .. " (" .. #cat_items .. ")##setup_" .. cat, r.ImGui_TreeNodeFlags_DefaultOpen()) then
         for _, item in ipairs(cat_items) do
-          local checked = setup_selected[item.type_id] or false
+          local checked = setup.selected[item.type_id] or false
           local changed, new_val = r.ImGui_Checkbox(ctx, item.info.name .. "##setup_" .. item.type_id, checked)
-          if changed then setup_selected[item.type_id] = new_val end
+          if changed then setup.selected[item.type_id] = new_val end
         end
       end
       r.ImGui_PopStyleColor(ctx)
@@ -5018,7 +5252,7 @@ local function draw_track_setup(ctx)
 
   -- Count selected
   local sel_count = 0
-  for _, v in pairs(setup_selected) do if v then sel_count = sel_count + 1 end end
+  for _, v in pairs(setup.selected) do if v then sel_count = sel_count + 1 end end
 
   r.ImGui_Spacing(ctx)
   r.ImGui_Separator(ctx)
@@ -5027,12 +5261,12 @@ local function draw_track_setup(ctx)
 
   -- Clear / Select All
   if r.ImGui_SmallButton(ctx, "Clear All##setup_clear") then
-    setup_selected = {}
+    setup.selected = {}
   end
   r.ImGui_SameLine(ctx)
   if r.ImGui_SmallButton(ctx, "Select All##setup_selall") then
     for type_id, info in pairs(TYPE_REGISTRY) do
-      if info.jsfx then setup_selected[type_id] = true end
+      if info.jsfx then setup.selected[type_id] = true end
     end
   end
 
@@ -5041,22 +5275,22 @@ local function draw_track_setup(ctx)
   -- === CREATE NEW TRACK(S) ===
   r.ImGui_Text(ctx, "Create new track(s):")
   r.ImGui_SetNextItemWidth(ctx, 200)
-  local _, new_name = r.ImGui_InputText(ctx, "Track name##setup_name", setup_track_name)
-  setup_track_name = new_name
+  local _, new_name = r.ImGui_InputText(ctx, "Track name##setup_name", setup.track_name)
+  setup.track_name = new_name
   r.ImGui_SameLine(ctx)
   r.ImGui_SetNextItemWidth(ctx, 60)
-  local _, new_count = r.ImGui_InputInt(ctx, "##setup_count", setup_track_count)
-  setup_track_count = math.max(1, math.min(32, new_count))
+  local _, new_count = r.ImGui_InputInt(ctx, "##setup_count", setup.track_count)
+  setup.track_count = math.max(1, math.min(32, new_count))
   r.ImGui_SameLine(ctx)
   r.ImGui_TextDisabled(ctx, "track(s)")
 
   if sel_count > 0 and r.ImGui_Button(ctx, "Create##setup_create") then
-    for ti = 1, setup_track_count do
+    for ti = 1, setup.track_count do
       local idx = r.CountTracks(0)
       r.InsertTrackAtIndex(idx, true)
       local track = r.GetTrack(0, idx)
-      local tname = setup_track_name
-      if setup_track_count > 1 then tname = tname .. " " .. ti end
+      local tname = setup.track_name
+      if setup.track_count > 1 then tname = tname .. " " .. ti end
       if tname ~= "" then
         r.GetSetMediaTrackInfo_String(track, "P_NAME", tname, true)
       end
@@ -5088,6 +5322,75 @@ local function draw_track_setup(ctx)
     end
   else
     r.ImGui_TextDisabled(ctx, "Select plugins above first.")
+  end
+
+  -- === SAVED CHAINS ===
+  --
+  -- The other half of the checklist above. That builds a rig out of plugins at
+  -- their defaults; this drops in one you already dialled in, parameters and
+  -- all. Saved by right-clicking a track over in Overview.
+  r.ImGui_Spacing(ctx)
+  r.ImGui_Separator(ctx)
+  r.ImGui_Text(ctx, "Saved chains:")
+
+  -- Cached, unlike the Overview menu: this list is rebuilt every frame the tab
+  -- is open, and hitting the filesystem at frame rate for it is waste.
+  if not CHAINS.files then CHAINS.files = CHAINS.list() end
+  r.ImGui_SameLine(ctx)
+  if r.ImGui_SmallButton(ctx, "Refresh##setup_chains_refresh") then
+    CHAINS.files = CHAINS.list()
+  end
+
+  if #CHAINS.files == 0 then
+    r.ImGui_TextDisabled(ctx,
+      "None yet — right-click a track in Overview and Save FX chain.")
+  else
+    for ci, c in ipairs(CHAINS.files) do
+      r.ImGui_Text(ctx, c.name)
+      r.ImGui_SameLine(ctx)
+      if r.ImGui_SmallButton(ctx, string.format("New track##chain_new_%d", ci)) then
+        r.Undo_BeginBlock()
+        local idx = r.CountTracks(0)
+        r.InsertTrackAtIndex(idx, true)
+        local track = r.GetTrack(0, idx)
+        r.GetSetMediaTrackInfo_String(track, "P_NAME", c.name, true)
+        local col = TRACK_COLORS[(color_idx % #TRACK_COLORS) + 1]
+        color_idx = color_idx + 1
+        r.SetMediaTrackInfo_Value(track, "I_CUSTOMCOLOR",
+          r.ColorToNative(col[1], col[2], col[3]) | 0x1000000)
+        CHAINS.msg_ok, CHAINS.msg = CHAINS.apply(track, c.file, true)
+        r.Undo_EndBlock("LMS: new track from chain " .. c.name, -1)
+        r.TrackList_AdjustWindows(false)
+        scan_tracks()
+      end
+      -- Onto whatever track is selected, so this reads the same way the rest of
+      -- REAPER does rather than making you pick from a second list of tracks.
+      local sel = r.GetSelectedTrack(0, 0)
+      if sel then
+        r.ImGui_SameLine(ctx)
+        if r.ImGui_SmallButton(ctx, string.format("Add to selected##chain_add_%d", ci)) then
+          r.Undo_BeginBlock()
+          CHAINS.msg_ok, CHAINS.msg = CHAINS.apply(sel, c.file, false)
+          r.Undo_EndBlock("LMS: add chain " .. c.name, -1)
+          scan_tracks()
+        end
+        r.ImGui_SameLine(ctx)
+        if r.ImGui_SmallButton(ctx, string.format("Swap selected##chain_swap_%d", ci)) then
+          r.Undo_BeginBlock()
+          CHAINS.msg_ok, CHAINS.msg = CHAINS.apply(sel, c.file, true)
+          r.Undo_EndBlock("LMS: swap selected to chain " .. c.name, -1)
+          scan_tracks()
+        end
+      end
+    end
+    r.ImGui_Spacing(ctx)
+    r.ImGui_TextDisabled(ctx, CHAINS.dir)
+  end
+
+  if CHAINS.msg then
+    r.ImGui_PushStyleColor(ctx, r.ImGui_Col_Text(), CHAINS.msg_ok and 0x66DD88FF or 0xFF8866FF)
+    r.ImGui_TextWrapped(ctx, CHAINS.msg)
+    r.ImGui_PopStyleColor(ctx)
   end
 end
 
@@ -5385,11 +5688,16 @@ local function room_verb_enable()
 
   if fi and fi >= 0 then
     if fresh_room then
-      -- A big round room. Twelve walls is the most the model builds, and at
-      -- equal width and depth that polygon is inscribed in a circle -- so the
-      -- band stands in a rotunda rather than in the corners of a box, and no
-      -- pair of parallel surfaces is left to flutter between.
-      r.TrackFX_SetParam(bus, fi, 0, 12)   -- walls: a 12-gon, i.e. round
+      -- A big round room, at the wall count that is worth what it costs.
+      --
+      -- Walls are the room's price: every wall is a first-order reflection per
+      -- source per sample, so a 12-gon does roughly twice the per-sample work
+      -- of a square and it is the one setting here that can put the RT meter
+      -- in trouble. An octagon at equal width and depth still inscribes a
+      -- circle, still leaves no parallel pair to flutter between, and costs
+      -- two thirds of the twelve. Turn it up if you have the headroom.
+      r.TrackFX_SetParam(bus, fi, 0, 8)    -- walls: an octagon, i.e. round
+
       r.TrackFX_SetParam(bus, fi, 1, 12)   -- width  m
       r.TrackFX_SetParam(bus, fi, 2, 12)   -- depth  m -- equal, so it is round
       r.TrackFX_SetParam(bus, fi, 3, 5)    -- ceiling m

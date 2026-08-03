@@ -123,6 +123,8 @@ band_hb = buf_pos;       buf_pos += MAX_BAND;
 // follower rather than an RMS: it is read at frame rate by a UI, and a peak
 // that decays is what reads as "this one is playing".
 band_env = buf_pos;      buf_pos += MAX_BAND;
+// Live tap count per source -- see compute_band_reflections.
+band_ntap = buf_pos;     buf_pos += MAX_BAND;
 
 // Source-ring consumer state (lms_core SECTION 15: snap, rpos, alive, last_hb).
 // It has to be allocated here like everything else -- left to itself it lands
@@ -561,7 +563,7 @@ function zero_band_refl(src_idx) local(t, ri) (
 function compute_band_reflections(src_idx)
   local(bx, by, nw, mic_x, mic_y, mic_a, pat, ceil_h,
         dist, delay_s, base, gain_lo, gain_hi, arrival, emission, arrival_rel, pan,
-        i, wb, img_x, img_y, horiz_dist, d_vert, prox, tap)
+        i, wb, img_x, img_y, horiz_dist, d_vert, prox, tap, zt, zi)
 (
   bx = band_pos[src_idx*2];
   by = band_pos[src_idx*2+1];
@@ -606,14 +608,28 @@ function compute_band_reflections(src_idx)
         arrival_rel < -$pi ? arrival_rel += TWO_PI;
         pan = 0.5 + 0.4*sin(arrival_rel);
         set_band_refl(src_idx, tap, delay_s, gain_lo, gain_hi, pan);
+        // Only a wall that actually reflected takes a slot. It used to take
+        // one either way, so a wall the mic has no specular path to -- and in
+        // a 12-gon that is a good half of them, plus any whose delay ran past
+        // the buffer -- left a permanent hole the @sample loop walked for the
+        // life of the room. Packing them means the tap count is what is
+        // audible rather than what was attempted, and more walls costs only
+        // the walls you can actually hear.
+        tap += 1;
       );
     );
-    tap += 1;
     i += 1;
   );
 
-  // Pad remaining wall slots if nw < MAX_WALLS
-  tap = 1 + MAX_WALLS;
+  // Floor and ceiling used to be parked at fixed slots 1+MAX_WALLS and +1,
+  // with the unused wall slots left as zero padding in between. That made the
+  // per-sample loop walk all 15 taps whatever the room was: at four walls,
+  // eight of them were padding, and their smoothing ran anyway -- five
+  // multiply-adds each, per source, per sample, to keep zero at zero.
+  //
+  // Packed against the walls instead, so `tap` is already where they go and
+  // the live range is 1 + nw + 2 with nothing dead inside it. The @sample loop
+  // runs band_ntap[src] rather than BAND_TAPS and skips the rest entirely.
 
   // === FLOOR ===
   horiz_dist = calc_dist(bx, by, mic_x, mic_y);
@@ -629,9 +645,9 @@ function compute_band_reflections(src_idx)
       arrival_rel > $pi ? arrival_rel -= TWO_PI;
       arrival_rel < -$pi ? arrival_rel += TWO_PI;
       set_band_refl(src_idx, tap, delay_s, gain_lo, gain_hi, 0.5+0.3*sin(arrival_rel));
+      tap += 1;
     );
   );
-  tap += 1;
 
   // === CEILING ===
   d_vert = sqrt(horiz_dist*horiz_dist + (2*ceil_h-2.4)*(2*ceil_h-2.4));
@@ -646,13 +662,37 @@ function compute_band_reflections(src_idx)
       arrival_rel > $pi ? arrival_rel -= TWO_PI;
       arrival_rel < -$pi ? arrival_rel += TWO_PI;
       set_band_refl(src_idx, tap, delay_s, gain_lo, gain_hi, 0.5+0.3*sin(arrival_rel));
+      tap += 1;
     );
+  );
+
+  // How far the @sample loop has to walk for THIS source: however many taps
+  // actually got written. Per source, not global -- which walls reflect toward
+  // the mic depends on where the source is standing, so two players in the
+  // same room genuinely have different counts.
+  band_ntap[src_idx] = min(BAND_TAPS, tap);
+
+  // Taps the loop is about to stop walking have to be silenced HERE, not left
+  // to decay: nothing will be smoothing them any more. Left holding their last
+  // gain, they would sit there until the wall count went back up and then jump
+  // straight from a stale value to a live one, which is a click.
+  // Own locals, deliberately -- si and t belong to @sample, and reusing a name
+  // across sections is how the _sqi bug happened.
+  zt = band_ntap[src_idx];
+  loop(BAND_TAPS - zt,
+    zi = src_idx * BAND_TAPS + zt;
+    band_sm_delay[zi] = 0;
+    band_sm_lo_l[zi]  = 0; band_sm_lo_r[zi] = 0;
+    band_sm_hi_l[zi]  = 0; band_sm_hi_r[zi] = 0;
+    band_tap_lp[zi]   = 0;
+    zt += 1;
   );
 );
 
 // ============================================================================
 //  FILTERS & STATE
 // ============================================================================
+memset(band_ntap, 0, MAX_BAND);   // until the first geometry build fills them
 out_hp.lms_bq_init();
 out_hp.lms_bq_set_hp(30, 0.707);
 // The wet path's last word. -0.3 dBFS with a 50 ms release: slow enough that a
@@ -995,7 +1035,7 @@ drag_band = -1;
 
         base_slot = k * BAND_TAPS;
         t = 0;
-        loop(BAND_TAPS,
+        loop(band_ntap[k],
           si = base_slot + t;
           bri = band_refl + si * REFL_STRIDE;
           band_sm_delay[si] = band_sm_delay[si]*smooth_coeff + bri[0]*sm_inv;
