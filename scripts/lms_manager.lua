@@ -634,16 +634,57 @@ local function read_harmony_state()
 end
 
 local function update_drones()
-  local drone_count = 0
   local hm_root = math.floor(r.gmem_read(960001))
   local hm_qual = math.floor(r.gmem_read(960002))
 
+  -- SLOTS ARE CLAIMED, NOT COUNTED.
+  --
+  -- This was `slot = drone_count`, incremented down the instance list, so
+  -- a voice's gmem chord slot was its POSITION. Delete a track above it
+  -- and every voice below shifted one slot across -- reading a different
+  -- chord tone, in a different role, with no edit having been made to
+  -- any of them. Adding a voice did the same thing in reverse.
+  --
+  -- Parameter 0 is the Slot and the plugin has always had it; the
+  -- registry entry for Drone Voice says so in as many words and sets
+  -- sliders = 0 to stop follow/steal copying it. The manager was
+  -- overwriting that identity every frame from a counter.
+  --
+  -- Now: each voice keeps whatever slot it already holds, first claim
+  -- wins on a collision, and only voices with no valid or no unclaimed
+  -- slot are handed one -- the lowest free.
+  local claimed, homeless = {}, {}
   for _, inst in ipairs(instances) do
-    if inst.type_id == 34 then
-      local slot = drone_count
-      drone_count = drone_count + 1
+    if inst.type_id == 34 and r.ValidatePtr(inst.track, "MediaTrack*") then
+      local held = math.floor(
+        r.TrackFX_GetParam(inst.track, inst.fx_idx, 0) + 0.5)
+      if held >= 0 and held <= 15 and not claimed[held] then
+        claimed[held] = inst
+      else
+        homeless[#homeless + 1] = inst
+      end
+    end
+  end
+  local slot_of, free = {}, 0
+  for held, inst in pairs(claimed) do slot_of[inst] = held end
+  for _, inst in ipairs(homeless) do
+    while claimed[free] do free = free + 1 end
+    if free <= 15 then
+      claimed[free] = inst
+      slot_of[inst] = free
+    end
+  end
 
-      local ds_key = inst.track_idx
+  for _, inst in ipairs(instances) do
+    if inst.type_id == 34 and slot_of[inst] then
+      local slot = slot_of[inst]
+
+      -- KEYED BY GUID, NOT BY TRACK INDEX. A track index is a position
+      -- and shifts the moment anything above it is deleted, so this
+      -- cache handed a voice the settings belonging to whichever voice
+      -- used to sit at its number. That is the "new synth wearing the
+      -- old synth's tone" fault, and it is the same bug as the slot.
+      local ds_key = r.GetTrackGUID(inst.track) .. ":" .. tostring(inst.fx_idx)
       if not drone_states[ds_key] then
         local r_role = r.TrackFX_GetParam(inst.track, inst.fx_idx, 1)
         local r_oct = r.TrackFX_GetParam(inst.track, inst.fx_idx, 2)
@@ -4952,6 +4993,9 @@ local function room_place_sends(bus)
   -- no business hearing, and neither is worth a slot when slots are the scarce
   -- thing.
   local function room_track_rank(track)
+    -- A muted track makes no sound, so it has no business holding one of
+    -- eight slots.
+    if r.GetMediaTrackInfo_Value(track, "B_MUTE") == 1 then return nil end
     local pri = {
       ["lms_drumbanger.jsfx"]   = 1,
       ["lms_nuug420.jsfx"]      = 2,
