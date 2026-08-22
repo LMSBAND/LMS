@@ -5672,7 +5672,7 @@ function lms_srcring_pub_write(spl)
 // written last, so slots blinked in and out. Section 14 takes an explicit
 // local_buf_base for exactly this reason; this one now does too.
 //
-// Needs SRC_MAX_SLOTS * 5 cells.
+// Needs SRC_MAX_SLOTS * 8 cells.
 function lms_srcring_con_init(local_buf_base)
   local(k)
 (
@@ -5681,6 +5681,14 @@ function lms_srcring_con_init(local_buf_base)
   this.alive   = local_buf_base + SRC_MAX_SLOTS * 2;
   this.last_hb = local_buf_base + SRC_MAX_SLOTS * 3;
   this.fresh   = local_buf_base + SRC_MAX_SLOTS * 4;
+  this.gain    = local_buf_base + SRC_MAX_SLOTS * 5;
+  this.last    = local_buf_base + SRC_MAX_SLOTS * 6;
+  this.have    = local_buf_base + SRC_MAX_SLOTS * 7;
+
+  // ~5 ms to fade a stalled source out or back in. Long enough that the
+  // ramp itself is inaudible, short enough that a genuinely dead source
+  // does not hang on as a smear.
+  this.fade_inc = 1.0 / max(1.0, 0.005 * srate);
 
   this.rd_idx = 0;
   this.prev_n = 0;
@@ -5691,6 +5699,9 @@ function lms_srcring_con_init(local_buf_base)
     this.alive[k] = 0;
     this.last_hb[k] = -1;
     this.fresh[k] = 0;
+    this.gain[k] = 0;
+    this.last[k] = 0;
+    this.have[k] = 0;
     k += 1;
   );
 );
@@ -5758,7 +5769,24 @@ function lms_srcring_con_block()
     // audio buffer interrupts playback anyway, so that is a click inside a
     // gap. Lowering it is seamless.
     avail = (gmem[sb + 2] - this.rpos[k] + SRC_RING_SIZE) % SRC_RING_SIZE;
-    (avail < samplesblock || avail > SRC_RING_SIZE - samplesblock) ? (
+
+    // WHETHER WE HAVE AUDIO IS NOT WHETHER THE WRITER MOVED. Anticipative
+    // FX renders tracks ahead in bursts: the publisher lays down a clump
+    // of blocks and then waits while its buffer drains, so on most of our
+    // blocks its write head has not moved at all. Gating the audio on
+    // `fresh` therefore silenced the majority of blocks while the ring
+    // held hundreds of milliseconds of perfectly good buffered sound --
+    // chop at the burst rate, in a ring sized to 743 ms precisely so that
+    // could not happen.
+    //
+    // A full block sitting ahead of our own read pointer is the real
+    // question, and it is what avail already measures. fresh stays for
+    // LIVENESS -- whether the publisher exists at all -- which is a
+    // different question and is answered correctly above.
+    this.have[k] = (avail >= samplesblock
+                    && avail <= SRC_RING_SIZE - samplesblock) ? 1 : 0;
+
+    !this.have[k] ? (
       this.rpos[k] = (gmem[sb + 2] - samplesblock + SRC_RING_SIZE) % SRC_RING_SIZE;
     );
 
@@ -5775,17 +5803,37 @@ function lms_srcring_active(slot_id)
 
 // Call once per slot per sample, then lms_srcring_advance() once per sample.
 function lms_srcring_read(slot_id)
-  local(rp)
+  local(rp, raw, g)
 (
   // Nothing new arrived this block, so there is nothing to play. Reading
   // anyway means re-reading the block already played -- a loop the length of
   // one buffer, which is a held tone rather than a dropout, and far more
   // noticeable than the silence it replaced.
-  this.fresh[slot_id] ? (
+  //
+  // BUT SILENCE WAS BEING TAKEN AS A STEP, and that is the third option
+  // this function used to pretend did not exist. Returning a literal 0
+  // for a whole block puts a RECTANGULAR HOLE in the middle of a
+  // waveform: a discontinuity down at the block boundary, ~11 ms of
+  // digital zero at 512/44.1k, and a discontinuity back up. Two clicks
+  // and a chop, every time a publisher misses a block -- and publishers
+  // miss blocks whenever anticipative FX lets two tracks drift, which is
+  // the whole reason the -inf send exists to hold them together.
+  //
+  // Hold the last sample and ramp it out instead. Same silence arrived
+  // at, no edges. When the source comes back the gain ramps up rather
+  // than stepping, so a recovering slot does not click either.
+  this.have[slot_id] ? (
     rp = this.rpos[slot_id] + this.rd_idx;
     rp >= SRC_RING_SIZE ? rp -= SRC_RING_SIZE;
-    gmem[G_SRC_RINGS + slot_id * SRC_RING_SIZE + rp];
-  ) : 0;
+    raw = gmem[G_SRC_RINGS + slot_id * SRC_RING_SIZE + rp];
+    this.last[slot_id] = raw;
+    g = min(1.0, this.gain[slot_id] + this.fade_inc);
+  ) : (
+    raw = this.last[slot_id];
+    g = max(0.0, this.gain[slot_id] - this.fade_inc);
+  );
+  this.gain[slot_id] = g;
+  raw * g;
 );
 
 function lms_srcring_advance()
