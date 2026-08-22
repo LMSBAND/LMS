@@ -4919,67 +4919,140 @@ local function room_dedupe_sends(track)
   return removed
 end
 
--- Put a Bluhm Send on every source track and hand each one its own slot.
--- Returns placed, skipped_children, over, cleaned.
+
+-- Put a Bluhm Send on the tracks worth hearing and hand each one its own slot.
+-- Returns placed, skipped_children, over, cleaned, skipped_quiet.
 --
 -- Folder children are skipped. A folder is already a submix, so its parent
 -- carries the whole group's audio; sending the children as well would put the
 -- same signal in the room several times over, once per member and again for
 -- the bus. Only tracks with no parent get a send -- a folder parent stands for
 -- its group, a plain top-level track for itself.
+--
+-- EVERY TRACK THAT DOES NOT GET A SLOT HAS ITS SEND REMOVED, not just the
+-- folder children. A send left behind keeps publishing into whatever slot
+-- number it was given last time, on top of whoever owns that slot now -- two
+-- sources writing one ring, which reads as one of them chopping. The old code
+-- cleaned children but only counted the ones past the limit.
 local function room_place_sends(bus)
-  local placed, skipped_children, over, cleaned = 0, 0, 0, 0
+  -- What a track is worth to the room, lower being better, or nil to skip it.
+  --
+  -- There are eight slots and no way to be sure which eight matter, so the
+  -- ordering is the opinion: the things that make the noise go first. A session
+  -- with utility tracks parked at the top used to hand every slot to them in
+  -- project order and leave the drums out, which is the whole reason this
+  -- function exists.
+  --
+  -- Identified by fx_ident BASENAME rather than by the type registry. The
+  -- registry has no entry for DrumBanger and none for either BIOMOOG, and a
+  -- filename is what the plugin actually is.
+  --
+  -- A track with no items and no instrument is skipped. That is an empty track,
+  -- and it is also what an aux return looks like -- both are things the room has
+  -- no business hearing, and neither is worth a slot when slots are the scarce
+  -- thing.
+  local function room_track_rank(track)
+    local pri = {
+      ["lms_drumbanger.jsfx"]   = 1,
+      ["lms_nuug420.jsfx"]      = 2,
+      ["lms_lil_stinker.jsfx"]  = 2,
+      ["lms_biomoog.jsfx"]      = 2,
+      ["lms_biomoog_poly.jsfx"] = 2,
+      ["lms_drone_voice.jsfx"]  = 2,
+    }
+    local best = nil
+    if r.TrackFX_GetNamedConfigParm then
+      for fi = 0, r.TrackFX_GetCount(track) - 1 do
+        local ok, ident = r.TrackFX_GetNamedConfigParm(track, fi, "fx_ident")
+        if ok and ident and ident ~= "" then
+          local base = ident:lower():match("([^/\\]+)$")
+          local p = base and pri[base]
+          if p and (not best or p < best) then best = p end
+        end
+      end
+    end
+    if best then return best end
+    if r.CountTrackMediaItems(track) > 0 then return 3 end
+    if r.TrackFX_GetInstrument and r.TrackFX_GetInstrument(track) >= 0 then
+      return 3
+    end
+    return nil
+  end
+
+  local placed, skipped_children, over, cleaned, skipped_quiet = 0, 0, 0, 0, 0
+  local cands, drop = {}, {}
 
   for ti = 0, r.CountTracks(0) - 1 do
     local track = r.GetTrack(0, ti)
     if track ~= bus then
       if r.GetParentTrack(track) then
         skipped_children = skipped_children + 1
-        -- A send here is never renumbered, because setup does not walk folder
-        -- children -- so it keeps publishing into whatever slot it holds, on
-        -- top of whoever owns that slot now. The parent carries this track's
-        -- audio into the room already.
-        local n = #track_send_indices(track)
-        if n > 0 then
-          for _, fx in ipairs(track_send_indices(track)) do
-            r.TrackFX_Delete(track, fx)
-          end
-          cleaned = cleaned + n
-        end
-      elseif placed >= BLUHM_SEND_SLOTS then
-        over = over + 1
+        drop[#drop + 1] = track
       else
-        cleaned = cleaned + room_dedupe_sends(track)
-        local has, fx = track_has_fx_type(track, "room_send")
-        if not has then
-          -- Trust the deletion pass, not the type lookup: if identification is
-          -- what is broken, track_has_fx_type would say "none" on a track that
-          -- already has one and we would add a second.
-          local remaining = track_send_indices(track)
-          if #remaining > 0 then
-            has, fx = true, remaining[1]
-          end
-        end
-        if not has then fx = add_lms_fx(track, "lms_room_send.jsfx") end
-        if fx and fx >= 0 then
-          -- The tap belongs dead last: the room should hear the track the way
-          -- the master hears it, after the amp and the strip.
-          local last = r.TrackFX_GetCount(track) - 1
-          if fx < last then
-            r.TrackFX_CopyToTrack(track, fx, track, last, true)
-            fx = last
-          end
-          -- slider1 is Slot, 1-based in the UI, and JSFX params take raw
-          -- values -- a normalised one rounds to the same slot for everybody.
-          r.TrackFX_SetParam(track, fx, 0, placed + 1)
-          ensure_order_send(track, bus)
-          placed = placed + 1
+        local rank = room_track_rank(track)
+        if rank then
+          cands[#cands + 1] = {track = track, rank = rank, order = ti}
+        else
+          skipped_quiet = skipped_quiet + 1
+          drop[#drop + 1] = track
         end
       end
     end
   end
 
-  return placed, skipped_children, over, cleaned
+  -- Rank first, project order only to break ties, so the result is stable
+  -- across runs and a session does not reshuffle its slots for no reason.
+  table.sort(cands, function(a, b)
+    if a.rank ~= b.rank then return a.rank < b.rank end
+    return a.order < b.order
+  end)
+
+  for i = BLUHM_SEND_SLOTS + 1, #cands do
+    over = over + 1
+    drop[#drop + 1] = cands[i].track
+  end
+
+  for _, track in ipairs(drop) do
+    local n = #track_send_indices(track)
+    if n > 0 then
+      for _, fx in ipairs(track_send_indices(track)) do
+        r.TrackFX_Delete(track, fx)
+      end
+      cleaned = cleaned + n
+    end
+  end
+
+  for i = 1, math.min(#cands, BLUHM_SEND_SLOTS) do
+    local track = cands[i].track
+    cleaned = cleaned + room_dedupe_sends(track)
+    local has, fx = track_has_fx_type(track, "room_send")
+    if not has then
+      -- Trust the deletion pass, not the type lookup: if identification is
+      -- what is broken, track_has_fx_type would say "none" on a track that
+      -- already has one and we would add a second.
+      local remaining = track_send_indices(track)
+      if #remaining > 0 then
+        has, fx = true, remaining[1]
+      end
+    end
+    if not has then fx = add_lms_fx(track, "lms_room_send.jsfx") end
+    if fx and fx >= 0 then
+      -- The tap belongs dead last: the room should hear the track the way
+      -- the master hears it, after the amp and the strip.
+      local last = r.TrackFX_GetCount(track) - 1
+      if fx < last then
+        r.TrackFX_CopyToTrack(track, fx, track, last, true)
+        fx = last
+      end
+      -- slider1 is Slot, 1-based in the UI, and JSFX params take raw
+      -- values -- a normalised one rounds to the same slot for everybody.
+      r.TrackFX_SetParam(track, fx, 0, placed + 1)
+      ensure_order_send(track, bus)
+      placed = placed + 1
+    end
+  end
+
+  return placed, skipped_children, over, cleaned, skipped_quiet
 end
 
 local function room_verb_enable()
@@ -5041,7 +5114,8 @@ local function room_verb_enable()
   end
 
   -- 3. The sends.
-  local placed, skipped_children, over, cleaned = room_place_sends(bus)
+  local placed, skipped_children, over, cleaned, skipped_quiet =
+    room_place_sends(bus)
 
   r.PreventUIRefresh(-1)
   r.Undo_EndBlock("Room Verb: build room bus, sends and 100% wet return", -1)
@@ -5055,8 +5129,11 @@ local function room_verb_enable()
     ROOM_BUS_NAME,
     fresh_bus and " (new bus)" or "",
     placed, skipped_children,
-    over > 0 and string.format(", %d track(s) left out -- only %d slots exist",
-      over, BLUHM_SEND_SLOTS) or "",
+    (skipped_quiet > 0 and string.format(
+      ", %d empty/aux track(s) skipped", skipped_quiet) or "")
+    .. (over > 0 and string.format(
+      ", %d track(s) left out -- only %d slots exist", over,
+      BLUHM_SEND_SLOTS) or ""),
     cleaned > 0 and string.format(", %d stray send(s) removed", cleaned) or ""))
 end
 
