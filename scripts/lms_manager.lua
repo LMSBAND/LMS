@@ -83,6 +83,14 @@ local TYPE_REGISTRY = {
   [32] = {name = "Piece of Shit",     cat = "amp",    sliders = 4,  jsfx = "lms_piece_of_shit.jsfx"},
   [33] = {name = "Nuug420",           cat = "synth",  sliders = 52, jsfx = "lms_nuug420.jsfx"},
   [36] = {name = "Black In Bluhm",   cat = "reverb", sliders = 24, jsfx = "lms_room.jsfx"},
+  [37] = {name = "BIOMOOG",           cat = "synth",  sliders = 52, jsfx = "lms_biomoog.jsfx"},
+  [38] = {name = "BIOMOOG Poly",      cat = "synth",  sliders = 45, jsfx = "lms_biomoog_poly.jsfx"},
+
+  -- CARFAC is a tap, not a processor: it reads the track, draws a
+  -- cochleagram and passes the audio through untouched. Its own category
+  -- because it belongs in neither the tone nor the dynamics group, and a
+  -- cat that is not in CAT_ORDER_SETUP would keep it out of Track Setup.
+  [39] = {name = "CARFAC",            cat = "analysis", sliders = 11, jsfx = "lms_carfac.jsfx"},
 
   -- Satellites, keyed by name rather than number because they have no type id
   -- of their own. Without an entry here a plugin still scans and still appears,
@@ -134,6 +142,9 @@ local DISPLAY_TO_TYPE = {
   ["faker"]                = 23,
   ["lil stinker"]          = 29,
   ["nuug420"]              = 33,
+  ["biomoog poly"]         = 38,   -- desc is "BIOMOOG POLY"; longest-first is what keeps this off 37
+  ["biomoog"]              = 37,
+  ["carfac"]               = 39,   -- desc is "CARFAC CAR - cochlear cascade (Lyon)..."
   ["nuug 420"]             = 33,
   ["harmony map"]          = 30,
   ["drone voice"]          = 34,
@@ -184,6 +195,12 @@ local JSFX_TO_TYPE = {
   ["lms_satans_pedalboard"]    = 31,
   ["lms_piece_of_shit"]        = 32,
   ["lms_nuug420"]              = 33,
+  -- "lms_biomoog" is a prefix of "lms_biomoog_poly", so the poly would
+  -- resolve to the mono synth on a plain substring test. It does not:
+  -- extract_lms_name walks JSFX_KEYS_BY_LEN, which is longest key first.
+  ["lms_biomoog_poly"]         = 38,
+  ["lms_biomoog"]              = 37,
+  ["lms_carfac"]               = 39,
   ["lms_drone_voice"]          = 34,
   ["lms drone voice"]          = 34,
   ["lms_drumbanger"]           = "drumbanger",
@@ -314,6 +331,7 @@ local CAT_COLORS = {
   seq    = 0x44CCAAFF,
   fx     = 0xAAAA44FF,
   reverb = 0x6688AAFF,
+  analysis = 0x66AACCFF,
 }
 
 -- ============================================================================
@@ -986,6 +1004,8 @@ local FX_ORDER = {
   ["drumbanger"] = 20,
   [29]  = 21,   -- Lil Stinker
   [33]  = 22,   -- Nuug420
+  [37]  = 23,   -- BIOMOOG
+  [38]  = 24,   -- BIOMOOG Poly
 
   [21]  = 30,   -- Smart Gate -- on the raw input, before any gain stage
   [20]  = 40,   -- Drum Trigger -- wants the untouched transient
@@ -1024,6 +1044,7 @@ local FX_ORDER = {
   -- master hears.
   ["bloody_glue"] = 210,
   ["room_send"]   = 220,
+  [39]            = 230,   -- CARFAC -- an analyser measures what the master hears, so it goes last
 }
 
 -- Anything we do not recognise -- a third-party EQ, compressor or saturator --
@@ -4656,7 +4677,7 @@ local setup_track_name = ""
 local setup_track_count = 1
 
 
-local CAT_ORDER_SETUP = {"amp", "mix", "comp", "gate", "fx", "reverb", "pitch", "drum", "synth", "seq"}
+local CAT_ORDER_SETUP = {"amp", "mix", "comp", "gate", "fx", "reverb", "pitch", "drum", "synth", "seq", "analysis"}
 
 -- The selected plugins, in the order they belong in a chain rather than the
 -- order pairs() happens to walk a hash table in. Building a track used to hand

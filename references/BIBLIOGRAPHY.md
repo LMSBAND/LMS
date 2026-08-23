@@ -51,6 +51,29 @@ Used by: the `polyblep()` correction on saw and square in `lms_nuug420.jsfx`
 and `lms_lil_stinker.jsfx`. PolyBLEP is named in both; which paper it was taken
 from is not recorded.
 
+## Cochlear modelling
+
+**`lyon-2017`** — `confirmed`
+Richard F. Lyon, *Human and Machine Hearing: Extracting Meaning from Sound*,
+Cambridge University Press, 2017.
+<https://dicklyon.com/hmh/>
+Used by: the CARFAC cascade — the cascade of asymmetric resonators, the
+two-cap inner hair cell, and the four-stage AGC whose gain is smoothed along
+the cochlea as well as in time. `lms_carfac.jsfx` is the port; `lms_biomoog.jsfx`
+and `lms_biomoog_poly.jsfx` run the same cascade as their filter.
+
+**`google-carfac`** — `confirmed`
+Richard F. Lyon et al., *CARFAC* reference implementation, `google/carfac`.
+<https://github.com/google/carfac> — Apache-2.0.
+Pinned at commit `4cdb95eefd2161bc0c64566d2ee3f05637a00d51`, files
+`python/src/carfac/np/carfac.py` and `python/src/carfac/sai.py`.
+Used by: `lms_carfac.jsfx` is a direct EEL2 port of `design_filters`,
+`car_step`, `design_ihc`, `ihc_step` and the AGC from that reference, verified
+per-sample against it — design coefficients bit-identical at float64 and the
+whole ear agreeing to 5.9e-08 per sample on real drums. The cochlea section of
+`lms_biomoog.jsfx` and `lms_biomoog_poly.jsfx` is copied from that port.
+Apache-2.0 code inside a GPL-3.0 work; the notices are on the files.
+
 ## Reverb
 
 **`schroeder-1962`** — `unverified`
