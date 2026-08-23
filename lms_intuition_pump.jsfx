@@ -1,0 +1,1330 @@
+desc:LMS INTUITION PUMP - a cochlea you can deform while you listen to it
+//tags: analysis cochlea carfac psychoacoustics
+//author: LMS / Smart Guys 2.0
+//license: Apache-2.0 (ports google/carfac, (c) Richard F. Lyon)
+
+// ============================================================================
+//  THE CASCADE, IN EEL2
+// ============================================================================
+//  @cite google-carfac -- EEL2 port of design_filters, car_step, design_ihc, ihc_step, AGC
+//  @cite lyon-2017 -- cascade of asymmetric resonators, two-cap hair cell, four-stage AGC
+//  Port of car_step() and design_filters() from the vendored google/carfac
+//  reference (ear/carfac.py:305 and :132). This is the travelling wave --
+//  a chain of resonators, each fed by the one above it, walked in order,
+//  every sample.
+//
+//  WHY THIS PART FIRST. Lyon's own comment on the reference reads "most of
+//  the update is parallel; finally we ripple inputs at the end." That ripple
+//  is the only piece that cannot be vectorised: stage ch's input is stage
+//  ch-1's output from THIS sample, not the last one. Numpy has to drop out
+//  of its fast path and walk a Python loop over 83 channels, 44100 times a
+//  second. That walk is the whole reason for depythonizing, and a serial
+//  chain of scalar state is precisely what EEL2 is good at.
+//
+//  WHAT IS HERE:   the pole ladder, design_filters, car_step, the two_cap
+//                  inner hair cell (design_ihc + ihc_step), the four-stage
+//                  AGC with its feedback into the cascade, and a live
+//                  cochleagram in @gfx.
+//  WHAT IS NOT:    the SAI.
+//
+//  Slider 5 opens the AGC loop, which holds dzb and dg at zero -- exactly
+//  what the reference does with the AGC disabled, and what the per-stage
+//  verification tests use so each stage is measured on its own.
+//
+//  THE HAIR CELL IS WHERE THE POLARITY CORNER LIVES. test_02b measured
+//  2088 Hz and test_05 turned it into a law -- corner = 0.656/tau1_in,
+//  slope -1.015 against a perfect one-pole's -1.000 -- and the cause is
+//  cap1, the first capacitor below, NOT the tau_lpf smoothing, which was
+//  the first guess and was wrong. So tau1_in is not a magic number here.
+//  Pick the corner you want and solve for it.
+//
+//  Above that corner the cell cannot follow the fine structure and its
+//  voltage settles at the average, which is identical for x and -x. That
+//  is the whole out-of-phase-overheads problem, and it is these five
+//  lines of capacitor update that cause it.
+//
+//  KNOWN PRECISION HAZARD, worth stating before it bites: the reference
+//  stores pole_freqs as float32 (carfac.py:1340, with the comment "float64
+//  didn't help"). EEL2 is float64 everywhere and has no float32. So the
+//  coefficients cannot match bit for bit, and the diff must be read as a
+//  tolerance rather than an equality. If the error sits near 1e-7 relative
+//  that is the float32 pole frequencies and nothing else; if it is larger,
+//  it is a real bug and belongs to me.
+//
+//  No convolutions. No kernels. No matrices. A chain, walked in order,
+//  which is what a cochlea is.
+// ============================================================================
+
+// ============================================================================
+//  WHAT THIS IS, AND WHAT IT IS A COPY OF
+// ============================================================================
+//  A COPY of lms_carfac.jsfx with every constant in the model turned into a
+//  control. The sensor does not move; the copy does. That rule is in
+//  BIOMOOG.md and it exists because a reference that has been "improved" to
+//  fit expectations agrees with itself perfectly and can never be caught.
+//  lms_carfac.jsfx stays verified against google/carfac at 4cdb95ee. THIS
+//  file is deliberately not verified against anything, because its whole job
+//  is to be wrong on purpose and let you hear what wrong sounds like.
+//
+//  Sliders 1-11 are the sensor's, unchanged, so the cochleagram and its
+//  control strip work exactly as they do there. Everything from 12 up is new
+//  and deforms the model. Defaults on every one of them reproduce carfac.py,
+//  so a fresh instance IS the reference and every knob is a departure you
+//  chose.
+//
+//  @cite lyon-2017 -- the model being deformed
+//  @cite google-carfac -- the reference this was copied from, via lms_carfac
+// ============================================================================
+slider1:1<0,1,1{All channels (spl0..splN),Monitor one channel}>-Output mode
+slider2:40<0,127,1>-Monitor channel (stage index)
+slider3:0<0,1,1{Run,Bypass}>-Bypass
+slider4:0<0,1,1{NAP (after hair cell),BM (cascade only)}>-Tap
+slider5:0<0,1,1{Closed loop (AGC on),Open loop (AGC off)}>-AGC
+slider6:200<20,2000,1>-Hair cell tau1_in (us) [sets the polarity corner]
+slider7:80<2,500,1>-Hair cell tau_lpf (us) [the OTHER pole]
+slider8:500<50,5000,1>-Hair cell tau1_out (us) [cap1 depletion]
+slider9:20<-20,60,1>-Display gain (dB)
+slider10:2000<200,8000,50>-Display span (ms)
+slider11:-30<-60,12,1>-Monitor trim (dB) [the cascade has +24 dB of gain]
+
+// ---- THE TAP: which place, and how wide ----
+// A single tap is a lowpass, because the cascade has already absorbed
+// everything above that place by the time sound arrives there. A BANDPASS is
+// the DIFFERENCE of two taps -- po[n] - po[n+k] -- and k is a bandwidth in
+// ERBs, which is a control no synth has and which falls out of this
+// architecture for one subtract. HIGHPASS is the same trick against the top
+// of the cascade.
+slider12:0<0,2,1{Lowpass (one tap),Bandpass (two taps),Highpass (top minus tap)}>-Tap shape
+slider13:4<0.5,24,0.5>-Tap bandwidth (ERB) [bandpass only]
+// Blends the monitor path between membrane and nerve. Does NOT touch slider4,
+// which still selects what the cochleagram and the all-channels analysis path
+// show -- those stay exactly as the sensor does them.
+slider14:0<0,100,1>-Nerve mix (%) [monitor path only]
+slider15:0<-24,24,0.5>-Drive (dB)
+slider16:100<0,100,1>-Wet (%)
+
+// ---- UNDAMPING: the reference's, or a knob ----
+// CARFAC has no resonance control. Undamping is zb = c_zr * (1 - a_mem), so
+// the AGC owns it entirely and it bottoms out at the per-channel min_zeta --
+// the poles never approach the unit circle. KNOB is BIOMOOG's scheme instead:
+// the player sets zb_static and the AGC scales it, which reaches the unit
+// circle and can self-oscillate. Switch between them to hear what the
+// resonance knob actually costs.
+slider17:0<0,1,1{CARFAC (AGC owns it),Knob (BIOMOOG scheme)}>-Undamping
+slider18:71<0,100,1>-Resonance [knob mode; 71 is roughly where biology stops]
+slider19:100<0,100,1>-BIO (how much the AGC is allowed to take) [knob mode]
+slider20:100<0,100,1>-OHC health (tilted toward high CF) [knob mode]
+
+// ---- THE RESONATOR ----
+slider21:0.1<0.001,1,0.001>-velocity_scale [OHC nonlinearity sensitivity]
+slider22:0.04<0,0.5,0.005>-v_offset [its resting bias]
+slider23:2.0<1.05,6,0.05>-zero_ratio_sq [THE ASYMMETRY. 2.0 is carfac]
+slider24:0.10<0.01,0.5,0.005>-min_zeta [where a living cochlea stops]
+slider25:0.35<0.05,1.0,0.005>-max_zeta
+slider26:0.5<0,1,0.01>-hf_damp_comp
+slider27:20<1,500,1>-ac_corner_hz [per-channel AC coupling]
+
+// ---- THE MAP: how many places there are and where they sit ----
+// These five change n_ch, so they rebuild the whole anatomy and reset it.
+slider28:0.425<0.05,0.49,0.005>-First pole (x sample rate) [0.425 is carfac]
+slider29:30<20,1000,1>-min_pole_hz [the apex]
+slider30:0.5<0.1,2,0.05>-erb_per_step [channel density; also the CPU knob]
+slider31:165.3<10,2000,0.1>-erb_break_freq [the Greenwood break]
+slider32:9.2645<2,40,0.0001>-erb_q [what a critical band MEANS]
+
+// ---- THE AGC ----
+slider33:2<0.2,50,0.1>-AGC base tau (ms) [x4 per stage; 2 is carfac]
+slider34:2<1,4,0.05>-agc_stage_gain
+slider35:1<0.1,5,0.05>-AGC spread (x) [how far masking travels ALONG the ear]
+
+// ---- THE HAIR CELL ----
+slider36:10<0.5,200,0.5>-Hair cell tau2_in (ms) [the nerve's memory]
+
+in_pin:input
+out_pin:cascade
+
+@init
+
+MAX_CH = 128;
+
+// ---- MEMORY LAYOUT ----
+// Flat arrays. Base addresses are constants so they survive @slider.
+pole_freqs = 0;
+c_r1   = pole_freqs + MAX_CH;   // damping, max-damping condition
+c_a0   = c_r1 + MAX_CH;         // rotation, cos
+c_c0   = c_a0 + MAX_CH;         // rotation, sin
+c_h    = c_c0 + MAX_CH;         // output tap off z2 (the zeros)
+c_g0   = c_h  + MAX_CH;         // stage gain at rest, unity gain at DC
+c_zr   = c_g0 + MAX_CH;         // how r relates to undamping
+
+s_z1   = c_zr + MAX_CH;         // resonator state
+s_z2   = s_z1 + MAX_CH;         // resonator state, quadrature
+s_za   = s_z2 + MAX_CH;         // z2 delayed one sample, for velocity
+s_zb   = s_za + MAX_CH;         // undamping (static without the AGC)
+s_zy   = s_zb + MAX_CH;         // stage output, then the ripple result
+s_g    = s_zy + MAX_CH;         // stage gain (static without the AGC)
+s_ac   = s_g  + MAX_CH;         // AC coupler state, the DC blocker
+s_out  = s_ac + MAX_CH;         // ac_diff, what car_step returns (BM)
+
+s_cap1 = s_out  + MAX_CH;       // hair cell, first capacitor -- THE corner
+s_cap2 = s_cap1 + MAX_CH;       // hair cell, second capacitor
+s_lpf1 = s_cap2 + MAX_CH;       // hair cell output smoothing
+s_nap  = s_lpf1 + MAX_CH;       // neural activity pattern, what ihc_step returns
+
+// AGC feedback into the cascade. These are the per-sample slopes the
+// AGC hands back, so damping slews toward its target over decim1
+// samples instead of stepping. Zero when the loop is open.
+c_ga   = s_nap + MAX_CH;        // stage gain as a quadratic in undamping
+c_gb   = c_ga + MAX_CH;
+c_gc   = c_gb + MAX_CH;
+s_dzb  = c_gc + MAX_CH;         // per-sample delta toward the new zb
+s_dg   = s_dzb + MAX_CH;        // per-sample delta toward the new g
+
+N_AGC = 4;
+a_mem   = s_dg + MAX_CH;              // [stage * MAX_CH + ch] smoothed level
+a_accum = a_mem + N_AGC * MAX_CH;     // decimation accumulator
+a_d     = a_accum + N_AGC * MAX_CH;   // this stage's decimated input
+a_work  = a_d + N_AGC * MAX_CH;       // descent carrier
+a_tmp   = a_work + MAX_CH;            // spatial smoothing scratch
+
+a_eps   = a_tmp + MAX_CH;             // [stage] one scalar each
+a_dec   = a_eps + N_AGC;
+a_ph    = a_dec + N_AGC;
+a_iters = a_ph + N_AGC;
+a_ntaps = a_iters + N_AGC;
+a_fir0  = a_ntaps + N_AGC;
+a_fir1  = a_fir0 + N_AGC;
+a_fir2  = a_fir1 + N_AGC;
+
+// ---- DISPLAY ----
+// A ring of decimated columns for the cochleagram. @sample writes it,
+// @gfx reads it, and NOTHING in the audio path touches it in either
+// direction -- the picture is a tap, not a stage.
+G_COLS  = 512;
+g_ring  = a_fir2 + N_AGC;             // [col * MAX_CH + ch]
+g_acc   = g_ring + G_COLS * MAX_CH;
+zb_static = g_acc + MAX_CH;           // what RESONANCE asked for, per channel
+ohc_health = zb_static + MAX_CH;      // per-channel OHC health, 0..1
+TINY = 0.000000000001;                // EEL2 has no 1e-12 literal
+g_wcol  = 0;                          // column being written
+g_gcol  = 0;                          // last column drawn into the image
+g_acc_n = 0;
+g_spc   = 128;                        // samples per column, set in @slider
+g_img_w = 0;
+
+// ---- PARAMETERS ----
+// CarParams defaults, carfac.py:51. Named, not inlined, so a sweep later
+// changes one line rather than hunting magic numbers.
+velocity_scale = 0.1;
+v_offset       = 0.04;
+min_zeta       = 0.10;
+max_zeta       = 0.35;
+first_pole_theta = 0.85 * $pi;
+zero_ratio_sq  = 2.0;           // zero_ratio = sqrt(2), used only squared
+hf_damp_comp   = 0.5;
+erb_per_step   = 0.5;
+min_pole_hz    = 30;
+erb_break_freq = 165.3;         // Greenwood map's break frequency
+erb_q          = 1000 / (24.7 * 4.37);
+ac_corner_hz   = 20;
+high_f_factor  = 0.0;
+
+ac_coeff = 2 * $pi * ac_corner_hz / srate;
+
+// AgcParams defaults, carfac.py:920. Four stages, each 4x slower than
+// the last and updated
+// at a lower rate than the one before it.
+//
+// THE SLOWEST STAGE IS tau = 0.128 s BEHIND 64x TOTAL DECIMATION, which
+// is why clip length is not a free choice. Anything under about a
+// second measures the loop mid-transient rather than the ear, and the
+// project already has that on record: the polarity corner reads 2088 Hz
+// on a 100 ms clip and 2122 Hz on a 250 ms one, same code, same
+// stimulus. The difference is the AGC not having settled. A model too
+// slow to run long signals does not merely take longer -- it answers a
+// different question and does not say so.
+agc_stage_gain = 2;
+agc_base_tau   = 0.002;
+agc_spread     = 1.0;
+agc_mix_coeff  = 0.5;   // binaural only; unused for one ear
+
+// IhcTwoCapParams defaults, carfac.py:403. tau1_in is the one that sets
+// the polarity corner: corner = 0.656 / tau1_in, so 200 us gives 2088 Hz.
+ihc_tau_lpf  = 0.000080;
+ihc_tau1_out = 0.000500;
+ihc_tau1_in  = 0.000200;
+ihc_tau2_out = 0.001;
+ihc_tau2_in  = 0.010;
+
+// ---- THE POLE LADDER ----
+// n_ch is DERIVED, never chosen: step down by half an ERB from
+// 0.85*pi until you fall under 30 Hz, and however many steps that
+// takes is how many stages the anatomy gets. 83 at 44.1k.
+function build_poles() local(pole_hz, hf) (
+  n_ch = 0;
+  pole_hz = first_pole_theta * srate / (2 * $pi);
+  while(pole_hz > min_pole_hz ? (
+    pole_freqs[n_ch] = pole_hz;
+    n_ch += 1;
+    hf = 1.0 - high_f_factor * (pole_hz / srate) * (pole_hz / srate);
+    pole_hz -= hf * erb_per_step * ((erb_break_freq + pole_hz) / erb_q);
+    n_ch < MAX_CH;                    // guard, never reached at audio rates
+  ) : 0);
+);
+
+// ---- COEFFICIENT DESIGN ----
+// ---- STAGE GAIN, IN A FORM THAT DOES NOT CANCEL ----
+// The reference writes it (carfac.py:251) as
+//
+//     g = (1 - 2*r*a0 + r^2) / (1 - 2*r*a0 + h*r*c0 + r^2)
+//
+// and at the apex r -> 1 and a0 = cos(theta) -> 1, so that numerator is
+// a difference of near-equal order-1 terms worth about 1e-5. It is the
+// single worst-conditioned expression in the model.
+//
+// WHAT THAT COSTS, measured against mpmath at 60 digits (test 25):
+//   float32, as the reference ships     g0 9.4e-04   ga 4.5e-01
+//   float64, this form                  g0 1.4e-12   ga 1.6e-09
+//   float64, the form below             g0 2.2e-16   ga 2.0e-13
+//
+// So this is NOT a bug fix for us -- float64 was already three orders
+// under the 5.9e-08 the whole ear agrees to. It is margin, and margin
+// that is worth having because ga is a SECOND difference and its error
+// grows with sample rate while the stable form's does not:
+//
+//     44.1k  1.6e-09      96k  8.6e-09      192k  1.1e-08
+//
+// At 192 kHz the old form is within a factor of 5 of the ear's own
+// measured agreement. The form below is 6e-14 at every rate tested.
+//
+// THE IDENTITY.  1 - 2*r*a0 + r^2  ==  (1-r)^2 + 2*r*(1-a0),
+// and             1 - a0           ==  c0^2 / (1 + a0),
+// giving          num = (1-r)^2 + 2*r*c0^2/(1+a0)
+// in which every term is non-negative and nothing near-equal is
+// subtracted. (1-r) cancels too and gets the same treatment: with
+// r1 = 1 - zr*max_zeta and zrc = zr*(max_zeta - mz),
+//
+//     1 - r = zr*(max_zeta - (max_zeta - mz)*u)
+//
+// which is a product of positives for every u in [0, 1].
+//
+// Design-time only. Nothing in the sample loop changed.
+function stage_g(u, a0, c0, h, zr, r1, zrc, mz) local(r, omr, num) (
+  r   = r1 + zrc * u;
+  omr = zr * (max_zeta - (max_zeta - mz) * u);
+  num = omr * omr + 2 * r * c0 * c0 / (1 + a0);
+  num / (num + h * r * c0);
+);
+
+// design_filters + design_stage_g, carfac.py:132 and :230.
+function design() local(ch, pf, theta, c0, a0, x, zr, r1, mz, zrc, f, h,
+                        gg0, gg1, gghalf) (
+  ch = 0;
+  loop(n_ch,
+    pf = pole_freqs[ch];
+    theta = pf * (2 * $pi / srate);
+
+    c0 = sin(theta);
+    a0 = cos(theta);
+
+    // Compress theta at the top to buy a little more Q up there.
+    x  = theta / $pi;
+    zr = $pi * (x - hf_damp_comp * x * x * x);
+
+    r1 = 1 - zr * max_zeta;
+
+    // Raise the min damping where stages are spaced further apart,
+    // by pulling 25% of the way toward erb/pole.
+    mz  = min_zeta + 0.25 * (((erb_break_freq + pf) / erb_q) / pf - min_zeta);
+    zrc = zr * (max_zeta - mz);
+
+    // The zeros arrive via h. f = zero_ratio^2 - 1, nominally 1.
+    f = zero_ratio_sq - 1;
+    h = c0 * f;
+
+    c_r1[ch] = r1;
+    c_a0[ch] = a0;
+    c_c0[ch] = c0;
+    c_h[ch]  = h;
+    c_zr[ch] = zrc;
+
+    // Stage gain for unity gain at DC, at full undamping (ohc_health = 1).
+    c_g0[ch] = stage_g(1, a0, c0, h, zr, r1, zrc, mz);
+
+    // The AGC moves undamping every update, and recomputing the exact
+    // stage gain each time is a divide per channel per update. The
+    // reference fits a quadratic through undamping 0, 0.5 and 1 instead
+    // and evaluates that (carfac.py:208, stage_g at :256). Sampling the
+    // exact function at three points is design-time work; this is the
+    // hot path, and it has to be cheap or the loop cannot run live.
+    gg0    = stage_g(0,   a0, c0, h, zr, r1, zrc, mz);
+    gg1    = stage_g(1,   a0, c0, h, zr, r1, zrc, mz);
+    gghalf = stage_g(0.5, a0, c0, h, zr, r1, zrc, mz);
+
+    c_ga[ch] = 2 * (gg0 + gg1 - 2 * gghalf);
+    c_gb[ch] = 4 * gghalf - 3 * gg0 - gg1;
+    c_gc[ch] = gg0;
+
+    ch += 1;
+  );
+);
+
+// ---- THE HAIR CELL'S DETECTION NONLINEARITY ----
+// carfac.py:478. Rectifying, but soft: a cubic over a cubic-plus-square,
+// offset so the tail reaches a little into negative x. The offset 0.175
+// is tuned in Lyon's book to put the 20% DC response threshold at 0.1.
+// THIS is where polarity information enters the nerve at all -- a
+// symmetric detector would be blind to a flip from the very start.
+function ihc_detect(x) local(z, z2, z3) (
+  z = max(0.0, x + 0.175);
+  z2 = z * z;
+  z3 = z2 * z;
+  z3 / (z3 + z2 + 0.1);
+);
+
+// ---- HAIR CELL DESIGN ----
+// carfac.py:582, the two_cap branch. Every rate below is a time constant
+// turned into a per-sample step, which is why they all divide by srate.
+function design_ihc() local(g1max, r1min, c1, r1, g10, r10, rest_i1, cap1_v,
+                            max_vrecep, g2max, r2min, c2, r2, sat_i2,
+                            rest_vrecep, g20, r20, rest_i2, cap2_v) (
+  g1max = ihc_detect(10);            // conductance at a very high level
+  r1min = 1 / g1max;
+  c1 = ihc_tau1_out * g1max;         // capacitor for min depletion tau
+  r1 = ihc_tau1_in / c1;             // resistance for the recharge tau
+
+  g10 = ihc_detect(0);               // the zero-signal equilibrium
+  r10 = 1 / g10;
+  rest_i1 = 1 / (r1 + r10);
+  cap1_v = 1 - rest_i1 * r1;
+
+  // Second cap the same shape, but driven by the receptor voltage
+  // rather than by the membrane directly.
+  max_vrecep = r1 / (r1min + r1);    // voltage divider from 1
+  g2max = max_vrecep;
+  r2min = 1 / g2max;
+  c2 = ihc_tau2_out * g2max;
+  r2 = ihc_tau2_in / c2;
+  sat_i2 = 1 / (2 * r2min + r2);     // 2x r2min for a 50% duty cycle
+
+  rest_vrecep = r1 * rest_i1;
+  g20 = rest_vrecep;
+  r20 = 1 / g20;
+  rest_i2 = 1 / (r2 + r20);
+  cap2_v = 1 - rest_i2 * r2;
+
+  ihc_lpf_coeff   = 1 - exp(-1 / (ihc_tau_lpf * srate));
+  ihc_out1_rate   = r1min / (ihc_tau1_out * srate);
+  ihc_in1_rate    = 1 / (ihc_tau1_in * srate);
+  ihc_out2_rate   = r2min / (ihc_tau2_out * srate);
+  ihc_in2_rate    = 1 / (ihc_tau2_in * srate);
+  ihc_output_gain = 1 / (sat_i2 - rest_i2);
+  ihc_rest_output = rest_i2 / (sat_i2 - rest_i2);
+  ihc_rest_cap1   = cap1_v;
+  ihc_rest_cap2   = cap2_v;
+);
+
+// ---- ONE SAMPLE OF HAIR CELL ----
+// carfac.py:814. "out" is charge depletion, "in" is restoration toward 1.
+// Order matters and is easy to get wrong: cap1 is updated from its OLD
+// value, and the receptor potential is then read from the NEW one.
+function ihc_step() local(ch, cond, rcur, rpot, o) (
+  ch = 0;
+  loop(n_ch,
+    cond = ihc_detect(s_out[ch]);
+
+    rcur = cond * s_cap1[ch];
+    s_cap1[ch] = s_cap1[ch] - rcur * ihc_out1_rate
+                 + (1 - s_cap1[ch]) * ihc_in1_rate;
+    rpot = 1 - s_cap1[ch];                       // the NEW cap1
+
+    o = rpot * s_cap2[ch];
+    s_cap2[ch] = s_cap2[ch] - o * ihc_out2_rate
+                 + (1 - s_cap2[ch]) * ihc_in2_rate;
+
+    o *= ihc_output_gain;                        // gain AFTER the cap2 update
+    s_lpf1[ch] += ihc_lpf_coeff * (o - s_lpf1[ch]);
+    s_nap[ch] = s_lpf1[ch] - ihc_rest_output;
+
+    ch += 1;
+  );
+);
+
+// ---- AGC: SPATIAL FILTER DESIGN ----
+// carfac.py:953. Moment matching: pick FIR taps whose mean is the
+// intended delay and whose variance is the intended spread, then check
+// the centre tap did not go too small. Results land in fir_a/b/c and
+// fir_ok because EEL2 functions return one value.
+function design_fir(n_taps, dvar, mdelay, n_iter) local(a, b, md, dv) (
+  md = mdelay / n_iter;
+  dv = dvar / n_iter;
+  n_taps == 3 ? (
+    a = (dv + md * md - md) / 2;
+    b = (dv + md * md + md) / 2;
+    fir_a = a; fir_b = 1 - a - b; fir_c = b;
+    fir_ok = fir_b >= 0.25;
+  ) : (
+    a = ((dv + md * md) * 2 / 5 - md * 2 / 3) / 2;
+    b = ((dv + md * md) * 2 / 5 + md * 2 / 3) / 2;
+    fir_a = a / 2; fir_b = 1 - a - b; fir_c = b / 2;
+    fir_ok = fir_b >= 0.15;
+  );
+);
+
+// ---- AGC DESIGN ----
+// carfac.py:1009. Four stages; each is 4x slower and runs at a lower
+// rate than the one before it, so the expensive smoothing happens
+// rarely and the fast path stays cheap.
+function design_agc() local(stage, decim, tau, ntimes, delay, spread_sq,
+                            s1, s2, ntaps, niter, total_dc_gain) (
+  decim = 1;
+  total_dc_gain = 0;
+  stage = 0;
+  loop(N_AGC,
+    a_dec[stage] = stage == 0 ? 8 : 2;
+    a_ph[stage] = 0;
+    tau = agc_base_tau * pow(4, stage);
+    decim = decim * a_dec[stage];
+
+    // how much new input each update takes
+    a_eps[stage] = 1 - exp(-decim / (tau * srate));
+
+    ntimes = tau * (srate / decim);        // smoothings per time constant
+    s1 = 1.0 * agc_spread * pow(sqrt(2), stage);   // agc1_scales
+    s2 = 1.65 * agc_spread * pow(sqrt(2), stage);  // agc2_scales
+    delay = (s2 - s1) / ntimes;
+    spread_sq = (s1 * s1 + s2 * s2) / ntimes;
+
+    // Try a 3-tap once; if the centre tap is too small go to 5 taps;
+    // if still too small, apply the 5-tap more times rather than going
+    // wider. Same escalation as the reference, same order.
+    ntaps = 3; niter = 1;
+    design_fir(ntaps, spread_sq, delay, niter);
+    while(fir_ok ? 0 : (
+      ntaps == 3 ? (ntaps = 5) : (niter += 1);
+      design_fir(ntaps, spread_sq, delay, niter);
+      niter < 16;
+    ));
+
+    a_ntaps[stage] = ntaps;
+    a_iters[stage] = niter;
+    a_fir0[stage] = fir_a;
+    a_fir1[stage] = fir_b;
+    a_fir2[stage] = fir_c;
+
+    total_dc_gain += pow(agc_stage_gain, stage);
+    stage += 1;
+  );
+  // stage 0 scales the detector down by the loop's total DC gain
+  agc_detect_scale = 1 / total_dc_gain;
+);
+
+// ---- AGC: SPATIAL SMOOTHING ----
+// carfac.py:1471. Smoothing ALONG THE COCHLEA, not in time: loud
+// neighbours turn your gain down too, which is how masking gets into
+// the model. Edge handling replicates rather than zero-pads, and the
+// 5-tap's edge rule is odd enough (carfac.py:1407, :1454) that it is
+// written out here literally rather than guessed at.
+function spatial_smooth(stage) local(ch, n, f0, f1, f2, taps, base,
+                                     sr1, sr2, sl1, sl2) (
+  base = a_mem + stage * MAX_CH;
+  f0 = a_fir0[stage]; f1 = a_fir1[stage]; f2 = a_fir2[stage];
+  taps = a_ntaps[stage];
+  n = n_ch;
+  loop(a_iters[stage],
+    ch = 0;
+    loop(n, a_tmp[ch] = base[ch]; ch += 1;);
+    ch = 0;
+    loop(n,
+      taps == 3 ? (
+        base[ch] = f0 * a_tmp[max(ch - 1, 0)]
+                 + f1 * a_tmp[ch]
+                 + f2 * a_tmp[min(ch + 1, n - 1)];
+      ) : (
+        sr1 = a_tmp[max(ch - 1, 0)];
+        sr2 = ch >= 2 ? a_tmp[ch - 2] : a_tmp[ch];
+        sl1 = a_tmp[min(ch + 1, n - 1)];
+        sl2 = ch <= n - 3 ? a_tmp[ch + 2]
+                          : (ch == n - 2 ? a_tmp[n - 1] : a_tmp[n - 2]);
+        base[ch] = f0 * (sr2 + sr1) + f1 * a_tmp[ch] + f2 * (sl1 + sl2);
+      );
+      ch += 1;
+    );
+  );
+);
+
+// ---- ONE SAMPLE OF AGC ----
+// carfac.py:1216 and its recursion at :1138. The reference recurses;
+// EEL2 has no recursion, so the same traversal is written as a descent
+// and an unwind, which is what the recursion was doing anyway.
+//
+// DESCENT: stage 0 accumulates every sample and only does real work
+// every 8th. When it does, its decimated average becomes stage 1's
+// input, which accumulates and works every 2nd of those, and so on. Most
+// samples stop at the first test -- that is the point of the design, and
+// it is why a four-stage feedback loop is affordable per sample.
+//
+// UNWIND: each stage adds its slower neighbour's level (times the stage
+// gain), smooths in time, then smooths in space. It has to run deepest
+// first because a stage reads the NEW value of the one below it.
+//
+// Returns 1 if stage 0 updated, which is when the cascade gets new
+// damping.
+function agc_step() local(ch, stage, deepest, dec, base, dbase, abase, v) (
+  ch = 0;
+  loop(n_ch, a_work[ch] = agc_detect_scale * s_nap[ch]; ch += 1;);
+
+  stage = 0;
+  deepest = -1;
+  while(
+    abase = a_accum + stage * MAX_CH;
+    ch = 0;
+    loop(n_ch, abase[ch] += a_work[ch]; ch += 1;);
+
+    a_ph[stage] = (a_ph[stage] + 1) % a_dec[stage];
+    a_ph[stage] != 0 ? (
+      0;                                  // not this stage's turn; stop
+    ) : (
+      dec = a_dec[stage];
+      dbase = a_d + stage * MAX_CH;
+      ch = 0;
+      loop(n_ch,
+        dbase[ch] = abase[ch] / dec;
+        abase[ch] = 0;
+        a_work[ch] = dbase[ch];           // becomes the next stage's input
+        ch += 1;
+      );
+      deepest = stage;
+      stage < N_AGC - 1 ? (stage += 1; 1;) : 0;
+    );
+  );
+
+  deepest < 0 ? 0 : (
+    stage = deepest;
+    while(
+      base = a_mem + stage * MAX_CH;
+      dbase = a_d + stage * MAX_CH;
+      ch = 0;
+      loop(n_ch,
+        v = dbase[ch];
+        stage < N_AGC - 1 ? (
+          v += agc_stage_gain * a_mem[(stage + 1) * MAX_CH + ch];
+        );
+        base[ch] += a_eps[stage] * (v - base[ch]);
+        ch += 1;
+      );
+      spatial_smooth(stage);
+      stage -= 1;
+      stage >= 0;
+    );
+    1;
+  );
+);
+
+// ---- CLOSING THE LOOP ----
+// carfac.py:1530. The AGC's slowest-moving level becomes UNDAMPING, and
+// undamping is what the cascade's r is built from -- so a loud sound
+// damps the resonators that heard it. This is the only place anything
+// downstream writes back into the sensor.
+//
+// The deltas are divided by decim1 because the AGC only updates every 8
+// samples and the cascade runs every one. Stepping the damping would
+// click; this slews it across the gap instead.
+// Two schemes, switchable, which is the point of this plugin.
+//
+// CARFAC: u = 1 - a_mem, the AGC owns the undamping outright and it bottoms
+// out at the per-channel min_zeta. The poles never approach the unit circle
+// and there is nothing for a player to set.
+//
+// KNOB: zb_static is what RESONANCE asked for and the AGC SCALES it, damp
+// clamped to [0,1]. The clamp is not optional -- a_mem goes negative whenever
+// a loud negative excursion pins ihc_detect at zero long enough for lpf1 to
+// decay below rest, and 1 - bio*negative exceeds 1, which spends the 0.995
+// margin and puts the poles outside. That blows up, and it is the price of
+// having a resonance knob at all.
+function close_agc_loop() local(ch, u, newg, damp, zbt) (
+  ch = 0;
+  loop(n_ch,
+    knob_mode ? (
+      damp = min(max(1 - pump_bio * a_mem[ch], 0), 1);
+      zbt = zb_static[ch] * damp;
+      u = zbt / max(c_zr[ch], TINY);
+    ) : (
+      u = 1 - a_mem[ch];
+      zbt = c_zr[ch] * u;
+    );
+    newg = (c_ga[ch] * u + c_gb[ch]) * u + c_gc[ch];
+    s_dzb[ch] = (zbt - s_zb[ch]) / a_dec[0];
+    s_dg[ch]  = (newg - s_g[ch]) / a_dec[0];
+    ch += 1;
+  );
+);
+
+// ---- RESET ----
+// zb starts at zr and g at g0, exactly as CarState.__init__ does
+// (carfac.py:288); the hair cell starts at its own quiescent voltages,
+// as IhcState.__init__ does (carfac.py:711). A hair cell does not start
+// at zero -- it starts charged, and starting it at zero would produce a
+// settling transient that is not in the reference.
+// Per-channel OHC health, tilted toward high CF. Flat health would be
+// indistinguishable from resonance -- both scale the same undamping -- so the
+// weight is what makes it its own thing, and a tilt is the shape real damage
+// has: age and noise take the top first.
+function pump_set_health(pct) local(ch, loss, w, lo, hi) (
+  loss = 1 - min(max(pct, 0), 100) * 0.01;
+  lo = log(200); hi = log(20000);
+  ch = 0;
+  loop(n_ch,
+    w = (log(max(pole_freqs[ch], 20)) - lo) / (hi - lo);
+    w = min(max(w, 0), 1);
+    ohc_health[ch] = max(1 - loss * w, 0.02);
+    ch += 1;
+  );
+);
+
+// r = c_r1 + zb*nlf and c_r1 = 1 - zr*max_zeta, so zb = (1-c_r1)*q puts the
+// pole at 1 - zr*max_zeta*(1-q). q=1 is the unit circle, which is why it is
+// capped at 0.995 -- that half percent is the entire stability margin, and
+// KNOB mode is the mode that spends it.
+function pump_set_res(res) local(ch, q) (
+  q = min(max(res, 0), 1) * 0.995;
+  ch = 0;
+  loop(n_ch,
+    zb_static[ch] = (1 - c_r1[ch]) * q * ohc_health[ch];
+    ch += 1;
+  );
+);
+
+function car_reset() local(ch) (
+  ch = 0;
+  loop(MAX_CH,
+    s_z1[ch]  = 0;
+    s_z2[ch]  = 0;
+    s_za[ch]  = 0;
+    s_zy[ch]  = 0;
+    s_ac[ch]  = 0;
+    s_out[ch] = 0;
+    s_zb[ch]  = c_zr[ch];
+    s_g[ch]   = c_g0[ch];
+
+    s_cap1[ch] = ihc_rest_cap1;
+    s_cap2[ch] = ihc_rest_cap2;
+    s_lpf1[ch] = ihc_rest_output;
+    s_nap[ch]  = 0;
+
+    s_dzb[ch] = 0;
+    s_dg[ch]  = 0;
+
+    ch += 1;
+  );
+
+  // AGC state: all levels and accumulators at zero, all decimation
+  // phases at zero (AgcState.__init__, carfac.py:1122).
+  ch = 0;
+  loop(N_AGC * MAX_CH,
+    a_mem[ch] = 0;
+    a_accum[ch] = 0;
+    a_d[ch] = 0;
+    ch += 1;
+  );
+  ch = 0;
+  loop(N_AGC, a_ph[ch] = 0; ch += 1;);
+);
+
+// ---- THE OUTER HAIR CELL NONLINEARITY ----
+// carfac.py:748. A quadratic limited by a rational function so it falls to
+// zero at high velocity and stops undamping there. This is the active
+// element -- the cochlea putting energy back into the wave.
+function ohc_nlf(v) (
+  1.0 / (1.0 + sqr(v * velocity_scale + v_offset));
+);
+
+// ---- ONE SAMPLE ----
+function car_step(x) local(ch, v, r, z1o, z2o, io) (
+
+  // ---- the parallel part ----
+  // Each stage updates from its own previous state only, so the order of
+  // this loop cannot matter. z1o/z2o hold the old values because the new
+  // z1 and z2 each need both of them.
+  ch = 0;
+  loop(n_ch,
+    // AGC interpolation. dzb and dg are the per-sample slopes the AGC
+    // left behind, and they are zero when the loop is open -- which is
+    // exactly what the reference does with the AGC disabled.
+    s_g[ch]  += s_dg[ch];
+    s_zb[ch] += s_dzb[ch];
+
+    z1o = s_z1[ch];
+    z2o = s_z2[ch];
+
+    v = z2o - s_za[ch];                    // velocity: z2 minus its own past
+    r = c_r1[ch] + s_zb[ch] * ohc_nlf(v);
+    s_za[ch] = z2o;
+
+    // reduce by r, rotate by the fixed cos/sin pair
+    s_z1[ch] = r * (c_a0[ch] * z1o - c_c0[ch] * z2o);
+    s_z2[ch] = r * (c_c0[ch] * z1o + c_a0[ch] * z2o);
+
+    s_zy[ch] = c_h[ch] * s_z2[ch];         // partial output, off the NEW z2
+
+    ch += 1;
+  );
+
+  // ---- the ripple ----
+  // THE serial part, and the reason this file exists. Stage ch's input is
+  // stage ch-1's output from this same sample, so it cannot be reordered
+  // or vectorised and must run low index to high. Sound enters at the
+  // high-CF end and travels down, losing energy at each stage -- which is
+  // why cf[i] is where energy is ABSORBED and not what stage i responds
+  // to (test_12).
+  io = x;
+  ch = 0;
+  loop(n_ch,
+    s_z1[ch] += io;
+    io = s_g[ch] * (io + s_zy[ch]);
+    s_zy[ch] = io;
+    ch += 1;
+  );
+
+  // ---- AC coupling ----
+  // One-pole DC blocker per stage. What comes out is the DIFFERENCE, not
+  // the smoothed signal.
+  ch = 0;
+  loop(n_ch,
+    v = s_zy[ch] - s_ac[ch];
+    s_ac[ch] += ac_coeff * v;
+    s_out[ch] = v;
+    ch += 1;
+  );
+);
+
+// ---- COLOUR RAMP ----
+// Dark blue through purple and red to pale yellow. Defined in @init so
+// @gfx can call it, per the JSFX scoping rule. The 0.45 exponent is a
+// display gamma: cochlear output spans orders of magnitude and a linear
+// ramp shows only the loudest band.
+function ramp(v) local(t, u) (
+  t = min(max(v, 0), 1);
+  t = pow(t, 0.45);
+  t < 0.30 ? (
+    u = t / 0.30;
+    gfx_r = 0.02 + u * 0.28; gfx_g = 0.02 + u * 0.04; gfx_b = 0.06 + u * 0.30;
+  ) : t < 0.60 ? (
+    u = (t - 0.30) / 0.30;
+    gfx_r = 0.30 + u * 0.50; gfx_g = 0.06 + u * 0.14; gfx_b = 0.36 - u * 0.12;
+  ) : t < 0.85 ? (
+    u = (t - 0.60) / 0.25;
+    gfx_r = 0.80 + u * 0.18; gfx_g = 0.20 + u * 0.42; gfx_b = 0.24 - u * 0.14;
+  ) : (
+    u = (t - 0.85) / 0.15;
+    gfx_r = 0.98 + u * 0.02; gfx_g = 0.62 + u * 0.36; gfx_b = 0.10 + u * 0.75;
+  );
+);
+
+// ---- UI PRIMITIVES ----
+// In @init because JSFX only lets @gfx call functions defined there.
+//
+// MODELLED ON lms_core.jsfx-inc's draw_bar, including its capture latch,
+// after I first wrote this from memory and it did nothing at all. The
+// mouse variables in JSFX are mouse_x / mouse_y / mouse_cap -- there is
+// no gfx_ prefix on them, which is what I had, so every hit test read
+// zero forever.
+//
+// THE LATCH: the bar a drag STARTED on keeps the drag. Without it every
+// bar the cursor crosses while the button is held snaps to the pointer.
+// car_cap_on is what makes it safe from a cold start, since EEL2 globals
+// begin at 0 and testing coordinates alone would hand an un-clicked
+// control at (0,0) every drag on the panel.
+function ui_fill(x, y, w, h, r, g, b) (
+  gfx_r = r; gfx_g = g; gfx_b = b; gfx_a = 1;
+  gfx_rect(x, y, w, h);
+);
+
+function ui_border(x, y, w, h) (
+  gfx_r = 0.20; gfx_g = 0.21; gfx_b = 0.25; gfx_a = 1;
+  gfx_rect(x, y, w, 1); gfx_rect(x, y + h - 1, w, 1);
+  gfx_rect(x, y, 1, h); gfx_rect(x + w - 1, y, 1, h);
+);
+
+function ui_pressed(x, y, w, h) (
+  (mouse_cap & 1) && !(last_cap & 1) &&
+  mouse_x >= x && mouse_x <= x + w &&
+  mouse_y >= y && mouse_y <= y + h;
+);
+
+// Draws a horizontal bar and RETURNS its (possibly dragged) value.
+function ui_bar(bx, by, bw, bh, val, vmin, vmax) local(nrm, fw, nn) (
+  nrm = max(0, min(1, (val - vmin) / (vmax - vmin)));
+  fw = nrm * bw;
+  ui_fill(bx, by, bw, bh, 0.12, 0.12, 0.16);
+  fw > 0 ? (
+    ui_fill(bx, by, fw, bh, 0.12, 0.36, 0.51);
+    ui_fill(bx, by, fw, floor(bh / 2), 0.16, 0.48, 0.68);
+    ui_fill(bx, by, fw, 1, 0.20, 0.60, 0.85);
+  );
+  ui_border(bx, by, bw, bh);
+
+  !(mouse_cap & 1) ? car_cap_on = 0;
+  ui_pressed(bx, by, bw, bh) ? (
+    car_cap_on = 1; car_cap_x = bx; car_cap_y = by;
+  );
+  (mouse_cap & 1) && car_cap_on && car_cap_x == bx && car_cap_y == by ? (
+    nn = max(0, min(1, (mouse_x - bx) / bw));
+    val = vmin + nn * (vmax - vmin);
+  );
+  val;
+);
+
+function ui_toggle(tx, ty, tw, th, on) (
+  on ? ui_fill(tx, ty, tw, th, 0.12, 0.36, 0.51)
+     : ui_fill(tx, ty, tw, th, 0.10, 0.10, 0.13);
+  ui_border(tx, ty, tw, th);
+);
+
+build_poles();
+design();
+design_ihc();
+design_agc();
+ch = 0;
+loop(MAX_CH, ohc_health[ch] = 1.0; ch += 1;);
+pump_set_health(100);
+pump_set_res(0.71);
+knob_mode = 0;
+pump_bio = 1.0;
+car_reset();
+
+// Which stage sits at the polarity corner. Drawn as a line, because the
+// corner is a PLACE on the membrane and not just a number in a table.
+g_corner_ch = 0;
+gc_best = 1000000;
+gc_i = 0;
+loop(n_ch,
+  abs(pole_freqs[gc_i] - 2159) < gc_best ? (
+    gc_best = abs(pole_freqs[gc_i] - 2159);
+    g_corner_ch = gc_i;
+  );
+  gc_i += 1;
+);
+last_tau1_us = ihc_tau1_in * 1000000;
+last_lpf_us  = ihc_tau_lpf * 1000000;
+last_out_us  = ihc_tau1_out * 1000000;
+
+// The values @sample change-detects must START consistent with the
+// slider they mirror. g_trim_db at 0 to match a 0 dB trim, and g_trim
+// at the unity 0 dB means. Left at EEL2's default of 0, a trim of
+// EXACTLY 0 dB never triggered the recompute and the monitor path was
+// multiplied by zero -- silence, at that one setting only. Found by the
+// batch analyser, which asks for 0 dB precisely because it wants unity.
+g_trim_db = 0;
+g_trim = 1;
+m_drive_db = 0;
+m_drive = 1;
+m_dc = 0;
+m_dry = 0;
+
+@slider
+
+// The hair cell's time constants are CONTROLS, not constants, because
+// the corner is a law about them rather than a number. All three matter
+// and they are not interchangeable:
+//
+//   tau1_in   cap1 recharge -- test_06 found this is what sets the
+//             corner once the others are out of the way
+//   tau_lpf   the OTHER pole. test_05 measured the corner saturating
+//             near 3000 Hz as tau_lpf got fast, which is what says
+//             there are two poles in series and not one. Leave it at
+//             80 us and it becomes the bottleneck for any fast cell.
+//   tau1_out  cap1 depletion. test_06 scaled it WITH tau1_in, since
+//             together they are cap1's time base.
+//
+// Rebuilding the cell changes its REST voltages, so the state must be
+// reset too -- otherwise it starts at the wrong charge for its new
+// design and the settling transient belongs to the old cell.
+//
+// Guarded on an actual change: @slider also fires during playback, and
+// resetting the cochlea mid-render would be a silent catastrophe.
+// Opening the AGC loop has to PUT THE DELTAS BACK, not just stop feeding
+// them. car_step integrates s_dzb and s_dg every single sample, and
+// close_agc_loop -- the only thing that recomputes them -- stops being called
+// the moment the loop is open. The last deltas written would then be added
+// forever, walking s_zb in a straight line until the poles leave the unit
+// circle. The reference gets away with it because it never toggles mid-run.
+// A lab toggles everything mid-run, so this is the same edge BIOMOOG needed.
+slider5 != last_openloop ? (
+  last_openloop = slider5;
+  slider5 >= 0.5 ? (
+    ch = 0;
+    loop(MAX_CH, s_dzb[ch] = 0; s_dg[ch] = 0; ch += 1;);
+  );
+);
+
+// Live, no rebuild: these are read straight out of ohc_nlf every sample.
+velocity_scale = slider21;
+v_offset       = slider22;
+
+// Undamping mode and its knobs. Cheap -- pump_set_res is one pass over the
+// channels and only runs when something moved.
+knob_mode = slider17 >= 0.5;
+pump_bio  = slider19 * 0.01;
+(slider20 != last_health || slider18 != last_res || slider17 != last_mode) ? (
+  last_health = slider20; last_res = slider18; last_mode = slider17;
+  pump_set_health(slider20);
+  pump_set_res(slider18 * 0.01);
+);
+
+// ---- GROUP A: the map. These change n_ch, so the whole anatomy is rebuilt
+// and reset. Everything downstream depends on the pole ladder, so the order
+// is not negotiable: poles, coefficients, hair cell, AGC, then state.
+(slider28 != last_fpole || slider29 != last_minpole
+ || slider30 != last_erbstep || slider31 != last_erbbreak
+ || slider32 != last_erbq) ? (
+  last_fpole = slider28; last_minpole = slider29; last_erbstep = slider30;
+  last_erbbreak = slider31; last_erbq = slider32;
+  first_pole_theta = slider28 * 2 * $pi;
+  min_pole_hz    = slider29;
+  erb_per_step   = slider30;
+  erb_break_freq = slider31;
+  erb_q          = slider32;
+  build_poles();
+  design();
+  design_ihc();
+  design_agc();
+  pump_set_health(slider20);
+  pump_set_res(slider18 * 0.01);
+  car_reset();
+);
+
+// ---- GROUP B: the resonator's shape. Coefficients change, n_ch does not.
+(slider23 != last_zrs || slider24 != last_minz || slider25 != last_maxz
+ || slider26 != last_hfd) ? (
+  last_zrs = slider23; last_minz = slider24;
+  last_maxz = slider25; last_hfd = slider26;
+  zero_ratio_sq = slider23;
+  min_zeta      = slider24;
+  max_zeta      = slider25;
+  hf_damp_comp  = slider26;
+  design();
+  pump_set_health(slider20);
+  pump_set_res(slider18 * 0.01);
+  car_reset();
+);
+
+// ---- GROUP C: one coefficient, no reset needed.
+slider27 != last_accorner ? (
+  last_accorner = slider27;
+  ac_corner_hz = slider27;
+  ac_coeff = 2 * $pi * ac_corner_hz / srate;
+);
+
+// ---- GROUP D: the hair cell.
+//
+// Rebuilding the cell changes its REST voltages, so the state must be reset
+// too -- otherwise it starts at the wrong charge for its new design and the
+// settling transient belongs to the old cell.
+//
+// tau1_in sets the polarity corner once the others are out of the way;
+// tau_lpf is the OTHER pole and becomes the bottleneck for any fast cell;
+// tau1_out is cap1 depletion and scales WITH tau1_in, since together they are
+// cap1's time base. tau2_in is the slow adaptation -- the nerve's memory.
+(slider6 != last_tau1_us || slider7 != last_lpf_us
+ || slider8 != last_out_us || slider36 != last_tau2_ms) ? (
+  last_tau1_us = slider6;
+  last_lpf_us  = slider7;
+  last_out_us  = slider8;
+  last_tau2_ms = slider36;
+  ihc_tau1_in  = slider6 * 0.000001;
+  ihc_tau_lpf  = slider7 * 0.000001;
+  ihc_tau1_out = slider8 * 0.000001;
+  ihc_tau2_in  = slider36 * 0.001;
+  design_ihc();
+  car_reset();
+);
+
+// ---- GROUP E: the AGC.
+(slider33 != last_agctau || slider34 != last_agcgain
+ || slider35 != last_agcspread) ? (
+  last_agctau = slider33; last_agcgain = slider34;
+  last_agcspread = slider35;
+  agc_base_tau   = slider33 * 0.001;
+  agc_stage_gain = slider34;
+  agc_spread     = slider35;
+  design_agc();
+  car_reset();
+);
+
+@sample
+
+// Derived here rather than in @slider, and re-derived only on change.
+// The GUI writes slider values from the UI thread; anything the audio
+// path READS has to be computed on the audio path, or a repaint can land
+// between the write and the use.
+slider11 != g_trim_db ? (
+  g_trim_db = slider11;
+  g_trim = pow(10, slider11 / 20);
+);
+slider10 != g_span_ms ? (
+  g_span_ms = slider10;
+  g_spc = max(1, floor(srate * slider10 * 0.001 / G_COLS));
+);
+gtap = slider4 < 0.5 ? s_nap : s_out;
+
+// Derived on the audio path for the same reason g_trim is: the GUI writes
+// slider values from the UI thread, and a repaint must not land between a
+// write and its use.
+m_nerve = slider14 * 0.01;
+m_mix   = slider16 * 0.01;
+slider15 != m_drive_db ? (
+  m_drive_db = slider15;
+  m_drive = pow(10, slider15 / 20);
+);
+
+slider3 < 0.5 ? (
+  m_dry = spl0;
+  car_step(spl0 * m_drive);
+  ihc_step();
+
+  // The loop closes here, and only when stage 0 actually updated --
+  // once every 8 samples, not every sample.
+  slider5 >= 0.5 ? 0 : (agc_step() ? close_agc_loop(););
+
+  // ---- cochleagram feed ----
+  // Averaged down to one column every g_spc samples. Rectified because
+  // what is being shown is a firing RATE, and a rate has no sign.
+  ch = 0;
+  loop(n_ch, g_acc[ch] += max(gtap[ch], 0); ch += 1;);
+  g_acc_n += 1;
+  g_acc_n >= g_spc ? (
+    gbase = g_ring + g_wcol * MAX_CH;
+    ch = 0;
+    loop(n_ch,
+      gbase[ch] = g_acc[ch] / g_acc_n;
+      g_acc[ch] = 0;
+      ch += 1;
+    );
+    g_wcol = (g_wcol + 1) % G_COLS;
+    g_acc_n = 0;
+  );
+
+  slider1 < 0.5 ? (
+    // All stages out, UNTRIMMED. This is the analysis path -- the
+    // verification tests render it and diff it against the reference,
+    // so a gain here would be a gain in the evidence.
+    ch = 0;
+    loop(n_ch,
+      spl(ch) = gtap[ch];
+      ch += 1;
+    );
+  ) : (
+    // ---- the monitor path: one place, or the difference of two ----
+    //
+    // MEASURED 2026-08-18: a -6 dBFS input comes out at +17.6 dBFS on
+    // the BM tap and +17.0 on the NAP -- about +24 dB through the
+    // cascade, hottest around stage 30. That is not a fault. A NAP is a
+    // firing RATE, not an audio signal, and nothing in the model ever
+    // promised unity. But it clips a monitor path, so the default trim
+    // is -30 dB, which lands a -6 dBFS input near -12 dBFS out.
+    //
+    // This path is the LAB's, not the sensor's. It blends membrane and nerve
+    // independently of slider4, which still decides what the cochleagram and
+    // the all-channels analysis path show.
+    m_i = min(max(slider2, 0), n_ch - 1);
+    // Bandwidth in ERBs converted to a distance in channels: each channel is
+    // erb_per_step ERBs from the next, by construction of the pole ladder.
+    m_k = max(1, floor(slider13 / max(erb_per_step, 0.01) + 0.5));
+
+    m_lo = s_out[m_i] + (s_nap[m_i] - s_out[m_i]) * m_nerve;
+    slider12 < 0.5 ? (
+      m_v = m_lo;
+    ) : slider12 < 1.5 ? (
+      // Bandpass: this place minus a deeper one. Everything the deeper tap
+      // still has is what both have in common, so the difference is the band
+      // between them.
+      m_j = min(m_i + m_k, n_ch - 1);
+      m_v = m_lo - (s_out[m_j] + (s_nap[m_j] - s_out[m_j]) * m_nerve);
+    ) : (
+      // Highpass: the top of the cascade minus this place. Sound enters at
+      // channel 0, so what channel 0 has and this place does not is
+      // everything above it.
+      m_v = (s_out[0] + (s_nap[0] - s_out[0]) * m_nerve) - m_lo;
+    );
+
+    // The nerve carries DC -- a firing rate is unipolar -- and the membrane
+    // is AC coupled per channel inside car_step while the nerve is coupled
+    // nowhere. One pole at the same corner, only when any nerve is in the mix.
+    m_nerve > 0 ? (
+      m_dc += ac_coeff * (m_v - m_dc);
+      m_v -= m_dc;
+    );
+
+    m_wet = m_v * g_trim;
+    spl0 = spl1 = m_dry + (m_wet - m_dry) * m_mix;
+  );
+);
+
+
+// ============================================================================
+//  @gfx -- THE COCHLEAGRAM
+// ============================================================================
+//  Place against time. Every row is one stage of the cascade, top row the
+//  high-frequency end where sound enters, bottom row the apex 83 stages
+//  later. Brightness is firing rate.
+//
+//  WHAT THIS SHOWS THAT A SPECTROGRAM CANNOT. An FFT display makes you
+//  pick one window for the whole spectrum and then eat that choice
+//  everywhere -- long window smears the transient, short window loses the
+//  bass. There is no window here. There is a chain, and its delay scales
+//  with period because that is what resonators do, so every band is
+//  self-windowing. test_07 measured it: 26 ms of memory at the apex, 0.1 ms
+//  at the base, and roughly CONSTANT when counted in cycles of each
+//  place's own frequency.
+//
+//  Drawing is incremental. Only columns written since the last frame get
+//  painted into the offscreen image, then two blits put it on screen with
+//  the write head at the right edge. Redrawing all 512x83 cells every
+//  frame would cost more than the cochlea does.
+//  THREAD SAFETY. @gfx runs on the UI thread while @sample runs on the
+//  audio thread, and every variable in JSFX is global. So nothing below
+//  writes a name the audio path uses -- the cochlea's own loop counter
+//  `ch` and its scratch `gbase` are deliberately NOT touched, because a
+//  UI repaint landing mid-sample would corrupt the ripple. Display state
+//  is g_-prefixed throughout and only ever READS g_ring.
+// ============================================================================
+
+@gfx 760 430
+
+g_img_w != G_COLS ? (
+  gfx_setimgdim(0, G_COLS, MAX_CH);
+  g_img_w = G_COLS;
+);
+
+gl  = 46;
+gcs = 92;
+gph = max(gfx_h - gcs, 40);
+gvw = max(gfx_w - gl, 8);
+gsy = gph;
+
+gsw = floor((gfx_w - gl - 24) / 3);
+gs1 = gl;
+gs2 = gl + gsw + 12;
+gs3 = gl + 2 * (gsw + 12);
+gsly = gsy + 26;
+gbw = 108;
+gby = gsy + 58;
+
+g_gain = pow(10, slider9 / 20);
+
+// ---- paint new columns into the offscreen image
+gfx_dest = 0;
+while(
+  g_gcol != g_wcol ? (
+    g_base = g_ring + g_gcol * MAX_CH;
+    g_ch = 0;
+    loop(n_ch,
+      ramp(g_base[g_ch] * g_gain);
+      gfx_x = g_gcol;
+      gfx_y = g_ch;
+      gfx_setpixel(gfx_r, gfx_g, gfx_b);
+      g_ch += 1;
+    );
+    g_gcol = (g_gcol + 1) % G_COLS;
+    1;
+  ) : 0;
+);
+gfx_dest = -1;
+
+ui_fill(0, 0, gfx_w, gfx_h, 0.05, 0.05, 0.07);
+
+gn_old = G_COLS - g_wcol;
+gw_old = gvw * gn_old / G_COLS;
+gn_old > 0 ? gfx_blit(0, 1, 0, g_wcol, 0, gn_old, n_ch, gl, 0, gw_old, gph);
+g_wcol > 0 ? gfx_blit(0, 1, 0, 0, 0, g_wcol, n_ch, gl + gw_old, 0,
+                      gvw - gw_old, gph);
+
+gfx_setfont(1, "Arial", 11);
+
+// ---- the polarity corner, as a PLACE on the membrane
+gfx_r = 0.45; gfx_g = 0.72; gfx_b = 1.0; gfx_a = 0.5;
+gy = g_corner_ch * gph / n_ch;
+gfx_line(gl, gy, gfx_w, gy);
+gfx_a = 1;
+gfx_x = gfx_w - 56; gfx_y = max(gy - 13, 0);
+gfx_drawstr("2159 Hz");
+
+// ---- click the picture to hear that place
+gpk = min(max(slider2, 0), n_ch - 1);
+!(mouse_cap & 1) ? g_plot_cap = 0;
+ui_pressed(gl, 0, gvw, gph) ? g_plot_cap = 1;
+(mouse_cap & 1) && g_plot_cap ? (
+  gnew = min(max(floor(mouse_y * n_ch / gph), 0), n_ch - 1);
+  gnew != slider2 ? (slider2 = gnew; slider_automate(slider2););
+  slider1 < 0.5 ? (slider1 = 1; slider_automate(slider1););
+  gpk = gnew;
+);
+
+slider1 >= 0.5 ? (
+  gy = gpk * gph / n_ch;
+  gfx_r = 1.0; gfx_g = 0.85; gfx_b = 0.35; gfx_a = 0.9;
+  gfx_line(gl, gy, gfx_w, gy);
+  gfx_a = 1;
+  gfx_x = gl + 6; gfx_y = max(gy - 13, 0);
+  gfx_drawnumber(pole_freqs[gpk], 0);
+  gfx_drawstr(" Hz  stage ");
+  gfx_drawnumber(gpk, 0);
+);
+
+// ---- frequency scale, off the cascade's own pole ladder
+gfx_r = 0.52; gfx_g = 0.56; gfx_b = 0.58;
+gi = 0;
+loop(8,
+  g_ch = floor(gi * (n_ch - 1) / 7);
+  gy = min(g_ch * gph / n_ch, gph - 11);
+  gfx_x = 3; gfx_y = gy;
+  pole_freqs[g_ch] >= 1000 ? (
+    gfx_drawnumber(pole_freqs[g_ch] / 1000, 1);
+    gfx_drawstr("k");
+  ) : gfx_drawnumber(pole_freqs[g_ch], 0);
+  gi += 1;
+);
+
+// ---- control strip
+ui_fill(0, gsy, gfx_w, gfx_h - gsy, 0.08, 0.08, 0.11);
+ui_fill(0, gsy, gfx_w, 1, 0.60, 0.47, 0.21);
+
+gfx_r = 0.78; gfx_g = 0.78; gfx_b = 0.82;
+gfx_x = gs1; gfx_y = gsy + 8; gfx_drawstr("DISPLAY GAIN  ");
+gfx_drawnumber(slider9, 0); gfx_drawstr(" dB");
+gfx_x = gs2; gfx_y = gsy + 8; gfx_drawstr("SPAN  ");
+gfx_drawnumber(slider10 / 1000, 1); gfx_drawstr(" s");
+gfx_x = gs3; gfx_y = gsy + 8; gfx_drawstr("MONITOR TRIM  ");
+gfx_drawnumber(slider11, 0); gfx_drawstr(" dB");
+
+gv = ui_bar(gs1, gsly, gsw, 10, slider9, -20, 60);
+gv != slider9 ? (slider9 = gv; slider_automate(slider9););
+gv = ui_bar(gs2, gsly, gsw, 10, slider10, 200, 8000);
+gv != slider10 ? (slider10 = gv; slider_automate(slider10););
+gv = ui_bar(gs3, gsly, gsw, 10, slider11, -60, 12);
+gv != slider11 ? (slider11 = gv; slider_automate(slider11););
+
+ui_pressed(gl, gby, gbw, 22) ? (
+  slider4 = 1 - (slider4 >= 0.5); slider_automate(slider4);
+);
+ui_toggle(gl, gby, gbw, 22, slider4 < 0.5);
+gfx_r = 0.88; gfx_g = 0.90; gfx_b = 0.94;
+gfx_x = gl + 11; gfx_y = gby + 6;
+gfx_drawstr(slider4 < 0.5 ? "NAP  nerve" : "BM  membrane");
+
+ui_pressed(gl + gbw + 10, gby, gbw, 22) ? (
+  slider5 = 1 - (slider5 >= 0.5); slider_automate(slider5);
+);
+ui_toggle(gl + gbw + 10, gby, gbw, 22, slider5 < 0.5);
+gfx_r = 0.88; gfx_g = 0.90; gfx_b = 0.94;
+gfx_x = gl + gbw + 21; gfx_y = gby + 6;
+gfx_drawstr(slider5 < 0.5 ? "AGC  closed" : "AGC  open");
+
+gfx_r = 0.38; gfx_g = 0.38; gfx_b = 0.42;
+gfx_x = gl + 2 * gbw + 30; gfx_y = gby + 6;
+gfx_drawstr("click the cochleagram to hear that place");
+
+// The caller owns last_cap. Every edge test above reads it, so it must
+// be the LAST thing @gfx does.
+last_cap = mouse_cap;
