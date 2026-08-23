@@ -125,6 +125,32 @@ slider45:0<0,100,1>-BIO  (shared AGC damping, 0 = static)
 // sample however many notes are down, so the eighth voice costs what the
 // second costs: a tap read and an add.
 slider46:8<2,8,1>-Poly Voices
+// WHERE THE OUTPUT IS TAKEN FROM: the membrane, or the nerve.
+//
+// MEMBRANE is the mechanical stage -- the AC-coupled basilar membrane motion,
+// which is what this has always used and what makes it read as a filter.
+//
+// NERVE is bm_nap, the neural activity pattern, and it is the actual OUTPUT of
+// Lyon's model. Until now it was computed every sample and thrown away: the
+// only thing that ever read it was the AGC. This listens to it instead.
+//
+// It does not sound like a filter, and it should not. The hair cell rectifies
+// and saturates hard -- measured, four times the drive gives 0.7% more NAP --
+// so NERVE is a compressor with a rectifier in front of it, sitting where the
+// filter was. That is not a bug in the model, that is what an auditory nerve
+// does, and it is why loudness in your head is not proportional to anything.
+slider47:0<0,1,1{Membrane,Nerve}>-Tap
+// OUTER HAIR CELL HEALTH, and it is a tilt rather than a level.
+//
+// carfac.py carries ohc_health and the reference port pins it at 1. Applied
+// flat it would just be RESONANCE again -- both scale the same undamping -- so
+// it is weighted by frequency here, which is the version that is actually
+// worth having: damage is not uniform. Age and noise take the high end first,
+// so lowering this rolls OHC function off toward high CF, and those channels
+// broaden and go insensitive while the low end stays where it was.
+//
+// 100 is a healthy cochlea and changes nothing.
+slider48:100<0,100,1>-OHC Health
 
 in_pin:none
 out_pin:Left
@@ -203,6 +229,7 @@ function poly_set_voices(n) local(pv, vb) (
   );
 );
 poly_set_voices(slider46);
+nerve_tap = slider47;
 
 // Anti-click smoothing for retrigger
 smooth_cutoff_m = 2000;  // mono mode smooth cutoff
@@ -1334,7 +1361,8 @@ bm_lut     = bm_a_fir2   + BM_N_AGC;
 // bm_step_v's three passes to the second; the passes are one pass now and it
 // is a local.
 BM_VSTRIDE = 5 * BM_MAX_CH;
-bm_vbase   = bm_lut + BM_LUT_N;
+bm_health  = bm_lut + BM_LUT_N;          // per-channel OHC health, 0..1
+bm_vbase   = bm_health + BM_MAX_CH;
 
 // CarParams defaults, carfac.py:51.
 bm_velocity_scale = 0.1;
@@ -1368,6 +1396,8 @@ EAR_HOLD = floor(srate * 0.25);
 ear_hot = 0;
 bm_ear_asleep = 1;
 bm_trim = 0.06;                // the cascade has about +24 dB of gain
+BM_NAP_TRIM = 0.24;            // measured to match MEMBRANE at equal drive
+bm_nap_dc = 0;
 
 function bm_build_poles() local(pole_hz, hf) (
   bm_n_ch = 0;
@@ -1451,11 +1481,34 @@ function bm_tap_of(f) local(x, i, fr) (
 // r = c_r1 + zb*nlf and c_r1 = 1 - zr*max_zeta, so zb = (1-c_r1)*q puts
 // the pole at 1 - zr*max_zeta*(1-q). q=1 is the unit circle; q~0.714 is
 // where a living cochlea stops.
+// Per-channel OHC health from one knob, weighted toward high CF.
+//
+// Flat health would be indistinguishable from RESONANCE -- they scale the same
+// undamping -- so the weight is what makes this its own control. w rises with
+// log CF between 200 Hz and 20 kHz, so the top of the cochlea loses OHC gain
+// first and the bottom keeps it, which is the shape real damage has.
+//
+// Folded into bm_zb_static rather than applied at the AGC, so it holds whether
+// BIO is up or not, and every clamp downstream keeps working untouched.
+function bm_set_health(pct) local(ch, loss, w, lo, hi) (
+  loss = 1 - min(max(pct, 0), 100) * 0.01;
+  lo = log(200); hi = log(20000);
+  ch = 0;
+  loop(bm_n_ch,
+    w = (log(max(bm_pole_freqs[ch], 20)) - lo) / (hi - lo);
+    w = min(max(w, 0), 1);
+    bm_health[ch] = max(1 - loss * w, 0.02);
+    ch += 1;
+  );
+  bm_last_health = pct;
+  bm_last_res = -1;                      // force zb_static to be rebuilt
+);
+
 function bm_set_res(res) local(ch, q, zbv, u) (
   q = min(max(res, 0), 1) * 0.995;
   ch = 0;
   loop(bm_n_ch,
-    zbv = (1 - bm_c_r1[ch]) * q;
+    zbv = (1 - bm_c_r1[ch]) * q * bm_health[ch];
     bm_zb_static[ch] = zbv;
     bm_zb[ch] = zbv;
     u = zbv / max(bm_c_zr[ch], BM_TINY);
@@ -1768,6 +1821,30 @@ function bm_step_v(vb_, x) local(ch, v, r, z1o, z2o, n1, n2, io, yv,
   );
 );
 
+// Read the NERVE at the same place the membrane tap reads.
+//
+// bm_nap is shared rather than per voice, which is fine now there is one
+// cochlea. Two things differ from the membrane tap and both are necessary:
+//
+//   It is AC coupled here. Every membrane channel is AC coupled inside
+//   bm_step_v at bm_ac_corner_hz; the NAP is not coupled anywhere, and a
+//   firing rate is unipolar -- measured mean 0.96 against an AC rms of 1.06,
+//   so the offset is nearly as big as the signal. Left in, it would bias the
+//   Multidrive saturator and arrive at the output as a thump.
+//
+//   It has its own trim. bm_trim exists to undo the cascade's ~+24 dB; the
+//   NAP has been through bm_ihc_output_gain instead and lands somewhere else
+//   entirely. 0.24 was measured to match MEMBRANE at the same drive.
+// Interpolation only. The AC coupling and the trim happen ONCE per sample
+// after the taps are summed, not in here -- this is called once per voice, so
+// advancing a one-pole inside it would run the highpass n times per sample and
+// put its corner n times too high.
+function bm_tap_nap(t) local(i, fr) (
+  i = min(max(floor(t), 0), bm_n_ch - 2);
+  fr = t - i;
+  bm_nap[i] * (1 - fr) + bm_nap[i + 1] * fr;
+);
+
 function bm_tap_v(vb_, t) local(i, fr, po) (
   po = vb_ + 4 * BM_MAX_CH;
   i = min(max(floor(t), 0), bm_n_ch - 2);
@@ -1788,6 +1865,7 @@ function ear_sleep() local(ch) (
     bm_ear_asleep = 1;
     bm_set_res(filt_reso);
     memset(bm_vbase, 0, BM_VSTRIDE);
+    bm_nap_dc = 0;
     ch = 0;
     loop(bm_n_ch, bm_sum[ch] = 0; ch += 1;);
   );
@@ -1821,6 +1899,10 @@ bm_design_ihc();
 bm_design_agc();
 bm_build_lut();
 bm_reset();
+ch = 0;
+loop(BM_MAX_CH, bm_health[ch] = 1.0; ch += 1;);
+bm_last_health = -1;
+bm_set_health(slider48);
 bm_last_res = -1;
 bm_set_res(0);
 
@@ -1899,6 +1981,7 @@ master_vol = 10 ^ (slider39 / 20);
 poly_mode = slider44;
 bm_bio = slider45 * 0.01;
 poly_set_voices(slider46);
+nerve_tap = slider47;
 
 // Glide coefficient
 glide_ms > 0 && glide_on ? (
@@ -2210,6 +2293,7 @@ master_vol = 10 ^ (slider39 / 20);
 poly_mode = slider44;
 bm_bio = slider45 * 0.01;
 poly_set_voices(slider46);
+nerve_tap = slider47;
 
 glide_ms > 0 && glide_on ? (
   glide_coeff = exp(-1.0 / (glide_ms * 0.001 * srate));
@@ -2416,6 +2500,7 @@ pw2 = max(0.05, min(0.95, osc2_pw + lfo_pwm_mod));
 // ---- the cochlea, once per sample, shared by every voice ----
 // Damping is shared by all voices, so it slews HERE rather than per
 // voice; bm_slew also clears the summing bus the hair cell reads.
+slider48 != bm_last_health ? ( bm_set_health(slider48); );
 filt_reso != bm_last_res ? ( bm_set_res(filt_reso); );
 
 // Turning BIO down has to PUT THE DELTAS BACK, not just stop feeding them.
@@ -2715,26 +2800,38 @@ poly_mode ? (
     overload_gain > 0 ? ( ear_in = ear_in * overload_gain; );
     bm_step_v(bm_vbase, ear_in);
 
+    // The hair cell runs whenever anything needs bm_nap -- the AGC when BIO
+    // is up, and NERVE always. It used to run only for the AGC, which is why
+    // the model's actual output was being computed and discarded.
+    (bm_bio > 0 || nerve_tap) ? ( bm_ihc_step(); );
+
     pv = 0;
     n_heard = 0;
     loop(poly_voices,
       vb = VOICE_BASE + pv * VOICE_STRIDE;
       vb[24] >= 0 ? (
-        poly_out += bm_tap_v(bm_vbase, vb[24]);
+        poly_out += nerve_tap ? bm_tap_nap(vb[24])
+                              : bm_tap_v(bm_vbase, vb[24]) * bm_trim;
         n_heard += 1;
       );
       pv += 1;
     );
     n_heard > 0 ? (
-      poly_out = poly_out * bm_trim * lfo_amp_mod / sqrt(n_heard);
+      poly_out = poly_out / sqrt(n_heard);
+      // AC couple and trim the nerve once, and before the LFO, so the DC
+      // tracker is not chasing the tremolo.
+      nerve_tap ? (
+        bm_nap_dc += bm_ac_coeff * (poly_out - bm_nap_dc);
+        poly_out = (poly_out - bm_nap_dc) * BM_NAP_TRIM;
+      );
+      poly_out = poly_out * lfo_amp_mod;
     );
 
-    // ---- the hair cell and the AGC ----
-    // bm_sum is the one membrane, so this is simply an ear: one cochlea, one
-    // hair cell, one AGC, and the damping it produces goes back into the
-    // cascade every note is sitting on.
+    // ---- the AGC ----
+    // The hair cell already ran, above the taps. It has to, now that NERVE
+    // reads bm_nap: the AGC and the output want the same sample's nap, and
+    // the taps come first in the block.
     bm_bio > 0 ? (
-      bm_ihc_step();
       bm_agc_step() ? bm_close_agc(bm_bio);
     );
   );
@@ -2948,11 +3045,15 @@ ear_hot > 0 ? (
   input_l = mix_out;
   filt_overload > 0 ? ( input_l = input_l * (1 + filt_overload * 3); );
   bm_step_v(bm_vbase, input_l);
-  filt_out = bm_tap_v(bm_vbase,
-                      bm_tap_of(mod_cutoff)) * bm_trim;
+  (bm_bio > 0 || nerve_tap) ? ( bm_ihc_step(); );
+  filt_out = nerve_tap ? bm_tap_nap(bm_tap_of(mod_cutoff))
+                       : bm_tap_v(bm_vbase, bm_tap_of(mod_cutoff)) * bm_trim;
+  nerve_tap ? (
+    bm_nap_dc += bm_ac_coeff * (filt_out - bm_nap_dc);
+    filt_out = (filt_out - bm_nap_dc) * BM_NAP_TRIM;
+  );
 
   bm_bio > 0 ? (
-    bm_ihc_step();
     bm_agc_step() ? bm_close_agc(bm_bio);
   );
 ) : (
@@ -3520,9 +3621,18 @@ slider17 = draw_bar(flt_x + pad, cy, inner_w, bar_h, slider17, 0, 100, "ENV AMT"
 cy += bar_sp;
 slider18 = draw_bar(flt_x + pad, cy, inner_w, bar_h, slider18, 0, 100, "KBD TRK", 1);
 cy += bar_sp;
-slider19 = draw_bar(flt_x + pad, cy, inner_w, bar_h, slider19, 0, 100, "OVERLOAD", 1);
+// NERVE rides the OVERLOAD row and HEALTH shares with BIO, so the FILTER
+// column gains two controls without gaining a pixel -- the ADSR below it was
+// already using every row this panel has.
+slider47 = draw_toggle(flt_x + pad, cy, slider47, "NERVE");
+nerve_tap = slider47;
+slider19 = draw_bar(flt_x + pad + floor(80 * S), cy,
+  inner_w - floor(80 * S), bar_h, slider19, 0, 100, "OVERLOAD", 1);
 cy += bar_sp;
-slider45 = draw_bar(flt_x + pad, cy, inner_w, bar_h, slider45, 0, 100, "BIO (AGC)", 1);
+slider45 = draw_bar(flt_x + pad, cy, floor(inner_w/2) - floor(2 * S), bar_h,
+  slider45, 0, 100, "BIO", 1);
+slider48 = draw_bar(flt_x + pad + floor(inner_w/2) + floor(2 * S), cy,
+  floor(inner_w/2) - floor(2 * S), bar_h, slider48, 0, 100, "HEALTH", 1);
 cy += bar_sp + floor(4 * S);
 
 // Filter ADSR divider
@@ -3710,6 +3820,7 @@ poly_mode ? (
   slider46 = floor(draw_bar(perf_px + pad + floor(80 * S), cy,
     inner_w - floor(80 * S), bar_h, slider46, 2, 8, "VOICES", 1) + 0.5);
   poly_set_voices(slider46);
+nerve_tap = slider47;
 );
 cy += floor(22 * S);
 
