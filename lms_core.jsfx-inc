@@ -5621,6 +5621,27 @@ SRC_ALIVE_BLOCKS = 200;
 // looping as a held note.
 SRC_STALL_DRAIN = 25;
 
+// HOW FAR BEHIND THE WRITER THE READER IS ALLOWED TO SIT, in blocks.
+//
+// The reader advances exactly samplesblock per block. A publisher
+// rendering ahead advances by whatever its burst wrote, and NOTHING
+// brought the two back together: con_block resynced on underrun and on
+// wrap and tested nothing in between, so a reader half a second behind
+// was a state it was entirely happy with. That gap is latency, and it
+// was audible as a full beat of delay at 120 BPM.
+//
+// TARGET is the buffer to keep in hand -- enough to ride out the gap
+// between one publisher burst and the next without underrunning. MAX is
+// where the drift stops being tolerated and the reader is pulled back
+// up to TARGET. Both scale with the block size, because that is what
+// the scheduling jitter scales with.
+//
+// The re-centre is a jump, so it is taken as an underrun would be: have
+// goes false for that block and the 5 ms fade carries it, rather than a
+// step in the middle of a waveform.
+SRC_LEAD_TARGET = 2;
+SRC_LEAD_MAX    = 8;
+
 function lms_srcring_pub_init(slot_id)
 (
   this.slot      = max(0, min(SRC_MAX_SLOTS - 1, slot_id));
@@ -5783,11 +5804,15 @@ function lms_srcring_con_block()
     // question, and it is what avail already measures. fresh stays for
     // LIVENESS -- whether the publisher exists at all -- which is a
     // different question and is answered correctly above.
+    // Three ways to be wrong, not two: too little written ahead of us,
+    // wrapped past what has been written, or SO FAR BEHIND that the
+    // backlog is latency rather than buffer.
     this.have[k] = (avail >= samplesblock
-                    && avail <= SRC_RING_SIZE - samplesblock) ? 1 : 0;
+                    && avail <= SRC_LEAD_MAX * samplesblock) ? 1 : 0;
 
     !this.have[k] ? (
-      this.rpos[k] = (gmem[sb + 2] - samplesblock + SRC_RING_SIZE) % SRC_RING_SIZE;
+      this.rpos[k] = (gmem[sb + 2] - SRC_LEAD_TARGET * samplesblock
+                      + SRC_RING_SIZE) % SRC_RING_SIZE;
     );
 
     this.snap[k] = gmem[sb + 2];
