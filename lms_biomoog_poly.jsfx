@@ -1705,6 +1705,11 @@ function bm_slew() local(ch) (
 // into it -- and the membrane it leaves behind is what every voice's tap
 // reads and what the hair cell hears.
 //
+// @cite lewicki-2002 -- why one receiver matched to the arriving wave beats
+// @cite smith-lewicki-2006 -- one per source: an efficient code learned from
+// natural sound converges on cochlear filters, so the separating is done by
+// the shape of the thing rather than computed after it.
+//
 // ONE pass over the channels, where this used to make three. The three were
 // not doing anything that needed separating, and on the hot path of a synth
 // that runs this whole function once per voice per sample, two extra walks of

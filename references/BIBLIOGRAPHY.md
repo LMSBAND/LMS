@@ -14,7 +14,9 @@ source describes — the coefficients or the structure match. `unverified` means
 the technique is clearly present but I have not established which paper the
 implementation actually came from. Bryan wrote this DSP; the unverified rows
 need his memory, not my guess, and should be corrected or dropped rather than
-left to look authoritative.
+left to look authoritative. `rationale` is a third thing: the source is not
+implemented by the code at all, it is the reason the code has the shape it
+has. A rationale row must never be read as an implementation claim.
 
 ---
 
@@ -73,6 +75,24 @@ per-sample against it — design coefficients bit-identical at float64 and the
 whole ear agreeing to 5.9e-08 per sample on real drums. The cochlea section of
 `lms_biomoog.jsfx` and `lms_biomoog_poly.jsfx` is copied from that port.
 Apache-2.0 code inside a GPL-3.0 work; the notices are on the files.
+
+**`lewicki-2002`** — `rationale`
+Michael S. Lewicki, *Efficient coding of natural sounds*, Nature Neuroscience
+5(4), 356–363, 2002.
+Why BIOMOOG POLY is one cochlea and not one per note. Lewicki learns an
+efficient sparse code for natural sound with no biology in the loop, and what
+falls out resembles auditory nerve filters — the same time–frequency tradeoff,
+the same asymmetry. The cochlea's shape is what minimising the cost of
+representing that signal statistics produces, which is the argument that a
+receiver matched to the arriving wave does structurally what would otherwise
+have to be computed.
+
+**`smith-lewicki-2006`** — `rationale`
+Evan C. Smith and Michael S. Lewicki, *Efficient auditory coding*, Nature 439,
+978–982, 2006.
+The follow-up, and the sharper statement of the same result: codes optimised
+for natural sounds match measured cochlear filter properties. Cited beside
+`lewicki-2002` at the same site.
 
 ## Reverb
 
