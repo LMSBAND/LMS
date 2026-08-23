@@ -1362,6 +1362,11 @@ bm_bio = 0;
 // can restore the static damping ONCE instead of leaving bm_dzb/bm_dg
 // being integrated forever with nothing left to recompute them.
 bm_agc_running = 0;
+// Quarter of a second of grace after the last note before the cochlea is
+// put away. Long enough that staccato playing never touches it.
+EAR_HOLD = floor(srate * 0.25);
+ear_hot = 0;
+bm_ear_asleep = 1;
 bm_trim = 0.06;                // the cascade has about +24 dB of gain
 
 function bm_build_poles() local(pole_hz, hf) (
@@ -1768,6 +1773,24 @@ function bm_tap_v(vb_, t) local(i, fr, po) (
   i = min(max(floor(t), 0), bm_n_ch - 2);
   fr = t - i;
   po[i] * (1 - fr) + po[i + 1] * fr;
+);
+
+// Put the ear away, once, on the falling edge.
+//
+// Two things have to be tidied or sleeping breaks something. bm_slew is no
+// longer running to finish the AGC's part-applied deltas and bm_close_agc is
+// no longer running to recompute them, so bm_set_res zeroes them and puts the
+// damping back to what the RESONANCE knob asked for -- the same reason the
+// bio-to-zero edge does it. And the membrane is cleared so that waking starts
+// from rest instead of resuming a ring that is now however many seconds stale.
+function ear_sleep() local(ch) (
+  bm_ear_asleep ? 0 : (
+    bm_ear_asleep = 1;
+    bm_set_res(filt_reso);
+    memset(bm_vbase, 0, BM_VSTRIDE);
+    ch = 0;
+    loop(bm_n_ch, bm_sum[ch] = 0; ch += 1;);
+  );
 );
 
 // A hair cell starts charged, not at zero.
@@ -2417,7 +2440,44 @@ bm_bio > 0 ? (
 ) : (
   bm_agc_running ? ( bm_agc_running = 0; bm_set_res(filt_reso); );
 );
-bm_slew();
+
+// ---- an ear with nothing in front of it does not need to run ----
+//
+// The cascade is 84 channels with a divide in each, and until now it ran every
+// sample whether or not a single note was down. Silence cost exactly what a
+// chord costs. That is fine behind REAPER's anticipative buffer and not fine
+// at all on a record-armed track, where anticipative FX is switched off by
+// design -- REAPER cannot pre-render audio you are still playing into it -- so
+// the plugin has to fit inside one block, every block, with nothing to coast
+// on. An idle synth eating a quarter of the budget is the whole problem there.
+//
+// Nothing reads the membrane while no voice is sounding: poly_out is built
+// only from taps belonging to live voices, so cutting it produces no artifact.
+// EAR_HOLD is not there to avoid a click, it is so staccato playing does not
+// thrash sleep/wake and reset the AGC on every note.
+poly_mode ? (
+  ear_live = 0;
+  pv = 0;
+  loop(poly_voices,
+    vb = VOICE_BASE + pv * VOICE_STRIDE;
+    (vb[13] || vb[9] > 0) ? ear_live = 1;
+    pv += 1;
+  );
+) : (
+  // In mono the oscillators run free and the VCA is after the filter, so
+  // mix_out is loud even in silence. The envelope is what says whether anyone
+  // can hear it.
+  ear_live = gate || amp_env_stage > 0;
+);
+
+ear_live ? (
+  ear_hot = EAR_HOLD;
+  bm_ear_asleep = 0;
+) : (
+  ear_hot > 0 ? ( ear_hot -= 1; );
+);
+
+ear_hot > 0 ? ( bm_slew(); ) : ( ear_sleep(); );
 
 // ============================================================================
 //  POLY MODE — 8-voice processing
@@ -2651,30 +2711,32 @@ poly_mode ? (
   //     / 1         1.00x  1.59x  2.52x  2.64x     <- runs away
   //
   // At one voice the divisor is 1, so a single note is untouched by any of it.
-  overload_gain > 0 ? ( ear_in = ear_in * overload_gain; );
-  bm_step_v(bm_vbase, ear_in);
+  ear_hot > 0 ? (
+    overload_gain > 0 ? ( ear_in = ear_in * overload_gain; );
+    bm_step_v(bm_vbase, ear_in);
 
-  pv = 0;
-  n_heard = 0;
-  loop(poly_voices,
-    vb = VOICE_BASE + pv * VOICE_STRIDE;
-    vb[24] >= 0 ? (
-      poly_out += bm_tap_v(bm_vbase, vb[24]);
-      n_heard += 1;
+    pv = 0;
+    n_heard = 0;
+    loop(poly_voices,
+      vb = VOICE_BASE + pv * VOICE_STRIDE;
+      vb[24] >= 0 ? (
+        poly_out += bm_tap_v(bm_vbase, vb[24]);
+        n_heard += 1;
+      );
+      pv += 1;
     );
-    pv += 1;
-  );
-  n_heard > 0 ? (
-    poly_out = poly_out * bm_trim * lfo_amp_mod / sqrt(n_heard);
-  );
+    n_heard > 0 ? (
+      poly_out = poly_out * bm_trim * lfo_amp_mod / sqrt(n_heard);
+    );
 
-  // ---- the hair cell and the AGC ----
-  // bm_sum is the one membrane, so this is simply an ear: one cochlea, one
-  // hair cell, one AGC, and the damping it produces goes back into the
-  // cascade every note is sitting on.
-  bm_bio > 0 ? (
-    bm_ihc_step();
-    bm_agc_step() ? bm_close_agc(bm_bio);
+    // ---- the hair cell and the AGC ----
+    // bm_sum is the one membrane, so this is simply an ear: one cochlea, one
+    // hair cell, one AGC, and the damping it produces goes back into the
+    // cascade every note is sitting on.
+    bm_bio > 0 ? (
+      bm_ihc_step();
+      bm_agc_step() ? bm_close_agc(bm_bio);
+    );
   );
 
   // Post-mix multidrive (poly)
@@ -2877,15 +2939,24 @@ smooth_cutoff_m += (mod_cutoff - smooth_cutoff_m) * 0.05;
 mod_cutoff = smooth_cutoff_m;
 
 // ---- the cascade, mono ----
-input_l = mix_out;
-filt_overload > 0 ? ( input_l = input_l * (1 + filt_overload * 3); );
-bm_step_v(bm_vbase, input_l);
-filt_out = bm_tap_v(bm_vbase,
-                    bm_tap_of(mod_cutoff)) * bm_trim;
+// Skipped outright while the envelope is closed. filt_out is forced to zero
+// rather than left holding its last value, because the amp envelope below is
+// also zero there and a stale tap multiplied by zero is still zero -- but the
+// DC blocker downstream sees filt_out, and leaving a constant in it is how you
+// get a click on the next note-on.
+ear_hot > 0 ? (
+  input_l = mix_out;
+  filt_overload > 0 ? ( input_l = input_l * (1 + filt_overload * 3); );
+  bm_step_v(bm_vbase, input_l);
+  filt_out = bm_tap_v(bm_vbase,
+                      bm_tap_of(mod_cutoff)) * bm_trim;
 
-bm_bio > 0 ? (
-  bm_ihc_step();
-  bm_agc_step() ? bm_close_agc(bm_bio);
+  bm_bio > 0 ? (
+    bm_ihc_step();
+    bm_agc_step() ? bm_close_agc(bm_bio);
+  );
+) : (
+  filt_out = 0;
 );
 
 // ---- Amp envelope + velocity ----
