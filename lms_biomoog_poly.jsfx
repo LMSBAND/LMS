@@ -125,21 +125,27 @@ slider45:0<0,100,1>-BIO  (shared AGC damping, 0 = static)
 // sample however many notes are down, so the eighth voice costs what the
 // second costs: a tap read and an add.
 slider46:8<2,8,1>-Poly Voices
-// WHERE THE OUTPUT IS TAKEN FROM: the membrane, or the nerve.
+// HOW MUCH OF THE OUTPUT IS TAKEN FROM THE NERVE INSTEAD OF THE MEMBRANE.
 //
-// MEMBRANE is the mechanical stage -- the AC-coupled basilar membrane motion,
-// which is what this has always used and what makes it read as a filter.
+// At 0 this is the mechanical stage -- AC-coupled basilar membrane motion,
+// what the plugin has always used and what makes it read as a filter.
 //
-// NERVE is bm_nap, the neural activity pattern, and it is the actual OUTPUT of
-// Lyon's model. Until now it was computed every sample and thrown away: the
-// only thing that ever read it was the AGC. This listens to it instead.
+// At 100 it is bm_nap, the neural activity pattern, which is the actual OUTPUT
+// of Lyon's model and which was computed every sample and thrown away until
+// now: the only thing that ever read it was the AGC.
 //
-// It does not sound like a filter, and it should not. The hair cell rectifies
-// and saturates hard -- measured, four times the drive gives 0.7% more NAP --
-// so NERVE is a compressor with a rectifier in front of it, sitting where the
-// filter was. That is not a bug in the model, that is what an auditory nerve
-// does, and it is why loudness in your head is not proportional to anything.
-slider47:0<0,1,1{Membrane,Nerve}>-Tap
+// It does not sound like a filter and it should not. The hair cell rectifies
+// through a soft cubic knee and then adapts with two capacitors -- one fast
+// pair, one slow -- so every onset overshoots and the gain collapses behind
+// it. Measured, four times the drive gives 0.7% more nerve. It is a rectifier
+// into a very hard compressor with a 10 ms memory, which is what an auditory
+// nerve is.
+//
+// The blend between them is NOT a thing an ear does. There is one membrane and
+// one nerve and you do not get to fade between them. It is here because 100%
+// nerve is a lot and the mechanical stage underneath it is worth keeping, and
+// a synth is allowed to be an instrument before it is a model.
+slider47:0<0,100,1>-Nerve Mix
 // OUTER HAIR CELL HEALTH, and it is a tilt rather than a level.
 //
 // carfac.py carries ohc_health and the reference port pins it at 1. Applied
@@ -229,7 +235,7 @@ function poly_set_voices(n) local(pv, vb) (
   );
 );
 poly_set_voices(slider46);
-nerve_tap = slider47;
+nerve_mix = slider47 * 0.01;
 
 // Anti-click smoothing for retrigger
 smooth_cutoff_m = 2000;  // mono mode smooth cutoff
@@ -1981,7 +1987,7 @@ master_vol = 10 ^ (slider39 / 20);
 poly_mode = slider44;
 bm_bio = slider45 * 0.01;
 poly_set_voices(slider46);
-nerve_tap = slider47;
+nerve_mix = slider47 * 0.01;
 
 // Glide coefficient
 glide_ms > 0 && glide_on ? (
@@ -2293,7 +2299,7 @@ master_vol = 10 ^ (slider39 / 20);
 poly_mode = slider44;
 bm_bio = slider45 * 0.01;
 poly_set_voices(slider46);
-nerve_tap = slider47;
+nerve_mix = slider47 * 0.01;
 
 glide_ms > 0 && glide_on ? (
   glide_coeff = exp(-1.0 / (glide_ms * 0.001 * srate));
@@ -2803,26 +2809,32 @@ poly_mode ? (
     // The hair cell runs whenever anything needs bm_nap -- the AGC when BIO
     // is up, and NERVE always. It used to run only for the AGC, which is why
     // the model's actual output was being computed and discarded.
-    (bm_bio > 0 || nerve_tap) ? ( bm_ihc_step(); );
+    (bm_bio > 0 || nerve_mix > 0) ? ( bm_ihc_step(); );
 
     pv = 0;
     n_heard = 0;
+    nerve_out = 0;
     loop(poly_voices,
       vb = VOICE_BASE + pv * VOICE_STRIDE;
       vb[24] >= 0 ? (
-        poly_out += nerve_tap ? bm_tap_nap(vb[24])
-                              : bm_tap_v(bm_vbase, vb[24]) * bm_trim;
+        poly_out += bm_tap_v(bm_vbase, vb[24]) * bm_trim;
+        nerve_mix > 0 ? ( nerve_out += bm_tap_nap(vb[24]); );
         n_heard += 1;
       );
       pv += 1;
     );
     n_heard > 0 ? (
-      poly_out = poly_out / sqrt(n_heard);
-      // AC couple and trim the nerve once, and before the LFO, so the DC
-      // tracker is not chasing the tremolo.
-      nerve_tap ? (
-        bm_nap_dc += bm_ac_coeff * (poly_out - bm_nap_dc);
-        poly_out = (poly_out - bm_nap_dc) * BM_NAP_TRIM;
+      v_norm = 1 / sqrt(n_heard);
+      poly_out = poly_out * v_norm;
+      // The nerve is AC coupled and trimmed on its OWN sum, before the blend
+      // and before the LFO -- the membrane is already coupled per channel
+      // inside bm_step_v, and a DC tracker on the mix would be chasing the
+      // tremolo as well as the wrong signal.
+      nerve_mix > 0 ? (
+        nerve_out = nerve_out * v_norm;
+        bm_nap_dc += bm_ac_coeff * (nerve_out - bm_nap_dc);
+        nerve_out = (nerve_out - bm_nap_dc) * BM_NAP_TRIM;
+        poly_out = poly_out + (nerve_out - poly_out) * nerve_mix;
       );
       poly_out = poly_out * lfo_amp_mod;
     );
@@ -3045,12 +3057,13 @@ ear_hot > 0 ? (
   input_l = mix_out;
   filt_overload > 0 ? ( input_l = input_l * (1 + filt_overload * 3); );
   bm_step_v(bm_vbase, input_l);
-  (bm_bio > 0 || nerve_tap) ? ( bm_ihc_step(); );
-  filt_out = nerve_tap ? bm_tap_nap(bm_tap_of(mod_cutoff))
-                       : bm_tap_v(bm_vbase, bm_tap_of(mod_cutoff)) * bm_trim;
-  nerve_tap ? (
-    bm_nap_dc += bm_ac_coeff * (filt_out - bm_nap_dc);
-    filt_out = (filt_out - bm_nap_dc) * BM_NAP_TRIM;
+  (bm_bio > 0 || nerve_mix > 0) ? ( bm_ihc_step(); );
+  filt_out = bm_tap_v(bm_vbase, bm_tap_of(mod_cutoff)) * bm_trim;
+  nerve_mix > 0 ? (
+    nerve_out = bm_tap_nap(bm_tap_of(mod_cutoff));
+    bm_nap_dc += bm_ac_coeff * (nerve_out - bm_nap_dc);
+    nerve_out = (nerve_out - bm_nap_dc) * BM_NAP_TRIM;
+    filt_out = filt_out + (nerve_out - filt_out) * nerve_mix;
   );
 
   bm_bio > 0 ? (
@@ -3625,7 +3638,7 @@ cy += bar_sp;
 // column gains two controls without gaining a pixel -- the ADSR below it was
 // already using every row this panel has.
 slider47 = draw_toggle(flt_x + pad, cy, slider47, "NERVE");
-nerve_tap = slider47;
+nerve_mix = slider47 * 0.01;
 slider19 = draw_bar(flt_x + pad + floor(80 * S), cy,
   inner_w - floor(80 * S), bar_h, slider19, 0, 100, "OVERLOAD", 1);
 cy += bar_sp;
@@ -3820,7 +3833,7 @@ poly_mode ? (
   slider46 = floor(draw_bar(perf_px + pad + floor(80 * S), cy,
     inner_w - floor(80 * S), bar_h, slider46, 2, 8, "VOICES", 1) + 0.5);
   poly_set_voices(slider46);
-nerve_tap = slider47;
+nerve_mix = slider47 * 0.01;
 );
 cy += floor(22 * S);
 
