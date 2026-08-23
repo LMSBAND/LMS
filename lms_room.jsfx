@@ -129,7 +129,7 @@ band_ntap = buf_pos;     buf_pos += MAX_BAND;
 // Source-ring consumer state (lms_core SECTION 15: snap, rpos, alive, last_hb).
 // It has to be allocated here like everything else -- left to itself it lands
 // on address 0, which is the head of delay_buf.
-srcring_state = buf_pos;  buf_pos += SRC_MAX_SLOTS * 5;
+srcring_state = buf_pos;  buf_pos += SRC_MAX_SLOTS * 8;
 
 // Allpass diffusers — model wall surface scattering (rough walls smear reflections)
 AP_LEN0 = 113; AP_LEN1 = 167; AP_LEN2 = 211; AP_LEN3 = 263;
@@ -220,8 +220,7 @@ gfx_gr_smooth = 1;
 sm_wet_norm = 1;
 band_norm = 1;
 sm_band_norm = 1;
-proc_end = TOTAL_SLOTS;  // process all on startup, will converge
-fade_count = 0;
+proc_end = SLOT_CEIL + 1;  // grows to include 2nd order once designed
 
 // ============================================================================
 //  MATERIAL ABSORPTION TABLE [lo, mid, hi, air]
@@ -416,16 +415,19 @@ function compute_reflections()
         src_x, src_y, mic_x, mic_y, mic_a, src_a, pat,
         img_x, img_y, ceil_h, d_vert, horiz_dist, pan,
         total_abs_area, volume, w_area, f_area, prox,
-        wet_power)
+        wet_power, j, wbj, i2x, i2y, hx, hy, n_slots)
 (
   nw = slider1;
   src_x=slider8; src_y=slider9; src_a=slider10*$pi/180;
   mic_x=slider11; mic_y=slider12; mic_a=slider13*$pi/180;
   pat=slider14; ceil_h=slider4;
 
-  // Zero early reflection slots (direct + 1st order + floor + ceil)
+  // Zero every slot this pass can write: direct, 1st order, floor,
+  // ceiling, and the 2nd-order block. A stale slot that stops being
+  // valid must go silent, not hold its last gain forever.
+  n_slots = min(TOTAL_SLOTS, SLOT_2ND + nw * MAX_WALLS);
   i = 0;
-  loop(SLOT_CEIL + 1,
+  loop(n_slots,
     ri = refl_table + i * REFL_STRIDE;
     ri[0]=0; ri[1]=0; ri[2]=0; ri[3]=0; ri[4]=0; ri[5]=0;
     i += 1;
@@ -506,6 +508,68 @@ function compute_reflections()
     );
   );
 
+  // === 2ND ORDER (slots SLOT_2ND + i*MAX_WALLS + j) ===
+  //
+  // An image of an image: take wall i's image source and mirror it
+  // across wall j. The path is src -> wall i -> wall j -> mic.
+  //
+  // WHY A TWO-STAGE VISIBILITY TEST AND NOT ONE. A second-order image
+  // existing is not the same as its path existing. In a non-convex room
+  // -- and every room with more than four walls here can be one -- the
+  // mirrored point can sit where no ray actually reaches, and taking the
+  // distance to it anyway invents a reflection that the geometry does
+  // not produce. So: the segment mic -> img2 must cross wall j, and the
+  // continuation from THAT crossing point back to img1 must cross wall
+  // i. Both, or the tap is not written.
+  //
+  // seg_intersect leaves its crossing parameter in the global seg_t, so
+  // the hit point is read out before the second call overwrites it.
+  //
+  // j != i because mirroring a wall's own image back across the same
+  // wall returns the source. That is not a reflection, it is the
+  // identity, and writing it would double the direct sound.
+  i = 0;
+  loop(nw,
+    img_x = img_table[i*2]; img_y = img_table[i*2+1];
+    wb = wall_table + i * WALL_STRIDE;
+    j = 0;
+    loop(nw,
+      j != i ? (
+        mirror_across_wall(img_x, img_y, j);
+        i2x = mirror_x; i2y = mirror_y;
+        wbj = wall_table + j * WALL_STRIDE;
+        seg_intersect(mic_x, mic_y, i2x, i2y, wbj[0], wbj[1], wbj[2], wbj[3]) ? (
+          hx = mic_x + seg_t*(i2x-mic_x);
+          hy = mic_y + seg_t*(i2y-mic_y);
+          seg_intersect(hx, hy, img_x, img_y, wb[0], wb[1], wb[2], wb[3]) ? (
+            dist = calc_dist(mic_x, mic_y, i2x, i2y);
+            dist < 0.01 ? dist = 0.01;
+            delay_s = dist / SPEED_OF_SOUND * srate;
+            delay_s < (DELAY_BUF_SIZE-4) ? (
+              arrival = calc_angle(i2x, i2y, mic_x, mic_y);
+              emission = calc_angle(src_x, src_y, img_x, img_y);
+              base = (1.0/dist) * mic_gain(arrival+$pi, mic_a, pat)
+                     * source_gain(emission, src_a);
+              // Two surfaces, so two material reflections.
+              gain_lo = base * mat_lo_refl(wb[6]) * mat_lo_refl(wbj[6])
+                        * exp(-AIR_LO * dist);
+              gain_hi = base * mat_hi_refl(wb[6]) * mat_hi_refl(wbj[6])
+                        * exp(-AIR_HI * dist);
+              arrival_rel = (arrival+$pi) - mic_a;
+              arrival_rel > $pi ? arrival_rel -= TWO_PI;
+              arrival_rel < -$pi ? arrival_rel += TWO_PI;
+              pan = 0.5 + 0.4*sin(arrival_rel);
+              set_refl(SLOT_2ND + i*MAX_WALLS + j, delay_s,
+                       gain_lo, gain_hi, pan);
+            );
+          );
+        );
+      );
+      j += 1;
+    );
+    i += 1;
+  );
+
   // === RT60 (Sabine) ===
   volume = slider2*slider3*ceil_h;
   total_abs_area = 0;
@@ -522,9 +586,13 @@ function compute_reflections()
   computed_rt60 = min(10.0, max(0.05, computed_rt60));
 
   // === WET NORMALIZATION — normalize early reflection energy ===
+  // Over every slot that can now carry energy, not just the early ones.
+  // Leaving this at SLOT_CEIL+1 would have normalised against a third of
+  // the reflections and made the room jump in level the moment second
+  // order started contributing.
   wet_power = 0;
   i = 0;
-  loop(SLOT_CEIL + 1,
+  loop(n_slots,
     ri = refl_table + i * REFL_STRIDE;
     wet_power += ri[1] * ri[1];
     i += 1;
@@ -756,11 +824,13 @@ drag_band = -1;
     slider_automate(2^10); slider_automate(2^11);
   );
   compute_reflections();
-  proc_target = SLOT_2ND;
-  slider15 >= 1 ? proc_target = SLOT_2ND + slider1 * MAX_WALLS;
-  slider15 >= 2 && slider1 <= MAX_3RD_N ? proc_target = SLOT_3RD + slider1 * MAX_3RD_N * MAX_3RD_N;
-  proc_target = min(proc_target, TOTAL_SLOTS);
-  proc_end < proc_target ? ( proc_end = proc_target; fade_count = 0; );
+  // Was three lines testing slider15 -- Reverb Tail, a 0-100 PERCENT --
+  // against 1 and 2 as though it were a three-position quality selector,
+  // aiming proc_end at up to 375 slots of which only 15 were ever
+  // filled. @block overwrote it a moment later, which is the only reason
+  // it never read unwritten memory. Tail level is slider15's job and it
+  // does it in @block; how many reflections exist is geometry.
+  proc_end = min(TOTAL_SLOTS, SLOT_2ND + slider1 * MAX_WALLS);
   mix = slider16/100;
   dry_g = cos(mix * $pi * 0.5);
   wet_g = sin(mix * $pi * 0.5);
@@ -824,7 +894,11 @@ drag_band = -1;
     slider_automate(2^10); slider_automate(2^11);
   );
   compute_reflections();
-  proc_end = SLOT_CEIL + 1;  // direct + 1st order + floor + ceil only
+  // Direct + 1st order + floor + ceiling + 2nd order. This line used to
+  // read SLOT_CEIL + 1, which was correct for what compute_reflections
+  // filled at the time and is why the 2nd-order slots were dead: nothing
+  // wrote them and nothing read them.
+  proc_end = min(TOTAL_SLOTS, SLOT_2ND + slider1 * MAX_WALLS);
   mix = slider16/100;
   dry_g = cos(mix * $pi * 0.5);
   wet_g = sin(mix * $pi * 0.5);

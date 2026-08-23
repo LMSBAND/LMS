@@ -24,7 +24,7 @@ https://instagram.com/LMSSKABAND
 
 ## LMS Plugin Suite — Install Guide
 
-Free, open source mixing tools for REAPER. 11 density-aware amp sims, 2 synths, physical room modeler, opto compressor, drum machine, pitch correction, smart gate, pitch detection, and more — all sharing one DSP kernel. Works on Linux, Mac, and Windows.
+Free, open source mixing tools for REAPER. 11 density-aware amp sims, 4 synths (two with a cochlea for a filter), physical room modeler, opto compressor, drum machine, pitch correction, smart gate, pitch detection, and more — all sharing one DSP kernel. Works on Linux, Mac, and Windows.
 
 ### What's included
 
@@ -49,6 +49,8 @@ Free, open source mixing tools for REAPER. 11 density-aware amp sims, 2 synths, 
 | `lms_drumbanger.jsfx` | Sample-based drum machine + sequencer |
 | `lms_nuug420.jsfx` | NUUG 420 — analog mono synth (ladder filter, unison, chorus, delay) |
 | `lms_lil_stinker.jsfx` | Lil Stinker — analog mono/poly synth (ladder filter, Multidrive, 74 presets) |
+| `lms_biomoog.jsfx` | BIOMOOG — NUUG 420 with Lyon's CARFAC cochlea in place of the ladder (mono) |
+| `lms_biomoog_poly.jsfx` | BIOMOOG POLY — Lil Stinker with a cochlea per voice, summed into one shared hair cell and AGC |
 | `lms_drum_trigger.jsfx` | Audio-to-DrumBanger transient detector |
 
 **Channel Tools**
@@ -69,6 +71,13 @@ Free, open source mixing tools for REAPER. 11 density-aware amp sims, 2 synths, 
 | `lms_henge_on_crack.jsfx` | Henge On Crack — tape saturation and coloring |
 | `lms_the_space.jsfx` | The Space — physical room modeler (geometry-based acoustics) |
 | `lms_faker.jsfx` | The Faker — real-time pitch correction (YIN, vibrato preserve, scale snap) |
+
+**Analysis**
+| Plugin | What it does |
+|--------|-------------|
+| `lms_carfac.jsfx` | CARFAC — Lyon's cochlear cascade as a measuring instrument, with a live cochleagram |
+
+How the cochlear filter works, and why the poly version shares one hair cell: **[BIOMOOG.md](BIOMOOG.md)**.
 
 **Core**
 | Plugin | What it does |

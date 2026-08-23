@@ -11,6 +11,16 @@ Used at:
 - `lms_faker.jsfx:26` — YIN f0 estimator
 - `lms_pitch_detector.jsfx:23` — YIN f0 estimator
 
+## google-carfac
+
+Richard F. Lyon et al., *CARFAC* reference implementation, `google/carfac`.
+
+Used at:
+
+- `lms_biomoog.jsfx:451` — cascade, hair cell and AGC, via the car.jsfx port
+- `lms_biomoog_poly.jsfx:1235` — cascade, hair cell and AGC, via the car.jsfx port
+- `lms_carfac.jsfx:9` — EEL2 port of design_filters, car_step, design_ihc, ihc_step, AGC
+
 ## huovilainen-2004
 
 Antti Huovilainen, *Non-linear digital implementation of the Moog ladder
@@ -29,6 +39,16 @@ Jean-Marc Jot and Antoine Chaigne, *Digital Delay Networks for Designing
 Used at:
 
 - `lms_core.jsfx-inc:4810` — feedback delay network with unitary mixing
+
+## lyon-2017
+
+Richard F. Lyon, *Human and Machine Hearing: Extracting Meaning from Sound*,
+
+Used at:
+
+- `lms_biomoog.jsfx:452` — the cochlear model this filter is
+- `lms_biomoog_poly.jsfx:1236` — the cochlear model this filter is
+- `lms_carfac.jsfx:10` — cascade of asymmetric resonators, two-cap hair cell, four-stage AGC
 
 ## parker-zavalishin-lebivic-2016
 
@@ -68,6 +88,7 @@ Tim Stilson and Julius O. Smith, *Analyzing the Moog VCF with Considerations
 
 Used at:
 
+- `lms_biomoog.jsfx:1770` — ladder cutoff/resonance compensation polynomials
 - `lms_lil_stinker.jsfx:2198` — ladder cutoff/resonance compensation polynomials
 - `lms_nuug420.jsfx:1189` — ladder cutoff/resonance compensation polynomials
 
@@ -87,6 +108,8 @@ Vesa Välimäki and Antti Huovilainen, *Antialiasing Oscillators in Subtractive
 
 Used at:
 
+- `lms_biomoog.jsfx:431` — polyBLEP discontinuity correction
+- `lms_biomoog_poly.jsfx:1219` — polyBLEP discontinuity correction
 - `lms_lil_stinker.jsfx:1185` — polyBLEP discontinuity correction
 - `lms_nuug420.jsfx:381` — polyBLEP discontinuity correction
 

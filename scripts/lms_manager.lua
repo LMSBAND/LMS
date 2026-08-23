@@ -83,6 +83,14 @@ local TYPE_REGISTRY = {
   [32] = {name = "Piece of Shit",     cat = "amp",    sliders = 4,  jsfx = "lms_piece_of_shit.jsfx"},
   [33] = {name = "Nuug420",           cat = "synth",  sliders = 52, jsfx = "lms_nuug420.jsfx"},
   [36] = {name = "Black In Bluhm",   cat = "reverb", sliders = 24, jsfx = "lms_room.jsfx"},
+  [37] = {name = "BIOMOOG",           cat = "synth",  sliders = 52, jsfx = "lms_biomoog.jsfx"},
+  [38] = {name = "BIOMOOG Poly",      cat = "synth",  sliders = 45, jsfx = "lms_biomoog_poly.jsfx"},
+
+  -- CARFAC is a tap, not a processor: it reads the track, draws a
+  -- cochleagram and passes the audio through untouched. Its own category
+  -- because it belongs in neither the tone nor the dynamics group, and a
+  -- cat that is not in CAT_ORDER_SETUP would keep it out of Track Setup.
+  [39] = {name = "CARFAC",            cat = "analysis", sliders = 11, jsfx = "lms_carfac.jsfx"},
 
   -- Satellites, keyed by name rather than number because they have no type id
   -- of their own. Without an entry here a plugin still scans and still appears,
@@ -134,6 +142,9 @@ local DISPLAY_TO_TYPE = {
   ["faker"]                = 23,
   ["lil stinker"]          = 29,
   ["nuug420"]              = 33,
+  ["biomoog poly"]         = 38,   -- desc is "BIOMOOG POLY"; longest-first is what keeps this off 37
+  ["biomoog"]              = 37,
+  ["carfac"]               = 39,   -- desc is "CARFAC CAR - cochlear cascade (Lyon)..."
   ["nuug 420"]             = 33,
   ["harmony map"]          = 30,
   ["drone voice"]          = 34,
@@ -184,6 +195,12 @@ local JSFX_TO_TYPE = {
   ["lms_satans_pedalboard"]    = 31,
   ["lms_piece_of_shit"]        = 32,
   ["lms_nuug420"]              = 33,
+  -- "lms_biomoog" is a prefix of "lms_biomoog_poly", so the poly would
+  -- resolve to the mono synth on a plain substring test. It does not:
+  -- extract_lms_name walks JSFX_KEYS_BY_LEN, which is longest key first.
+  ["lms_biomoog_poly"]         = 38,
+  ["lms_biomoog"]              = 37,
+  ["lms_carfac"]               = 39,
   ["lms_drone_voice"]          = 34,
   ["lms drone voice"]          = 34,
   ["lms_drumbanger"]           = "drumbanger",
@@ -314,6 +331,7 @@ local CAT_COLORS = {
   seq    = 0x44CCAAFF,
   fx     = 0xAAAA44FF,
   reverb = 0x6688AAFF,
+  analysis = 0x66AACCFF,
 }
 
 -- ============================================================================
@@ -636,16 +654,57 @@ local function read_harmony_state()
 end
 
 local function update_drones()
-  local drone_count = 0
   local hm_root = math.floor(r.gmem_read(960001))
   local hm_qual = math.floor(r.gmem_read(960002))
 
+  -- SLOTS ARE CLAIMED, NOT COUNTED.
+  --
+  -- This was `slot = drone_count`, incremented down the instance list, so
+  -- a voice's gmem chord slot was its POSITION. Delete a track above it
+  -- and every voice below shifted one slot across -- reading a different
+  -- chord tone, in a different role, with no edit having been made to
+  -- any of them. Adding a voice did the same thing in reverse.
+  --
+  -- Parameter 0 is the Slot and the plugin has always had it; the
+  -- registry entry for Drone Voice says so in as many words and sets
+  -- sliders = 0 to stop follow/steal copying it. The manager was
+  -- overwriting that identity every frame from a counter.
+  --
+  -- Now: each voice keeps whatever slot it already holds, first claim
+  -- wins on a collision, and only voices with no valid or no unclaimed
+  -- slot are handed one -- the lowest free.
+  local claimed, homeless = {}, {}
   for _, inst in ipairs(instances) do
-    if inst.type_id == 34 then
-      local slot = drone_count
-      drone_count = drone_count + 1
+    if inst.type_id == 34 and r.ValidatePtr(inst.track, "MediaTrack*") then
+      local held = math.floor(
+        r.TrackFX_GetParam(inst.track, inst.fx_idx, 0) + 0.5)
+      if held >= 0 and held <= 15 and not claimed[held] then
+        claimed[held] = inst
+      else
+        homeless[#homeless + 1] = inst
+      end
+    end
+  end
+  local slot_of, free = {}, 0
+  for held, inst in pairs(claimed) do slot_of[inst] = held end
+  for _, inst in ipairs(homeless) do
+    while claimed[free] do free = free + 1 end
+    if free <= 15 then
+      claimed[free] = inst
+      slot_of[inst] = free
+    end
+  end
 
-      local ds_key = inst.track_idx
+  for _, inst in ipairs(instances) do
+    if inst.type_id == 34 and slot_of[inst] then
+      local slot = slot_of[inst]
+
+      -- KEYED BY GUID, NOT BY TRACK INDEX. A track index is a position
+      -- and shifts the moment anything above it is deleted, so this
+      -- cache handed a voice the settings belonging to whichever voice
+      -- used to sit at its number. That is the "new synth wearing the
+      -- old synth's tone" fault, and it is the same bug as the slot.
+      local ds_key = r.GetTrackGUID(inst.track) .. ":" .. tostring(inst.fx_idx)
       if not drone_states[ds_key] then
         local r_role = r.TrackFX_GetParam(inst.track, inst.fx_idx, 1)
         local r_oct = r.TrackFX_GetParam(inst.track, inst.fx_idx, 2)
@@ -946,6 +1005,8 @@ local FX_ORDER = {
   ["drumbanger"] = 20,
   [29]  = 21,   -- Lil Stinker
   [33]  = 22,   -- Nuug420
+  [37]  = 23,   -- BIOMOOG
+  [38]  = 24,   -- BIOMOOG Poly
 
   [21]  = 30,   -- Smart Gate -- on the raw input, before any gain stage
   [20]  = 40,   -- Drum Trigger -- wants the untouched transient
@@ -984,6 +1045,7 @@ local FX_ORDER = {
   -- master hears.
   ["bloody_glue"] = 210,
   ["room_send"]   = 220,
+  [39]            = 230,   -- CARFAC -- an analyser measures what the master hears, so it goes last
 }
 
 -- Anything we do not recognise -- a third-party EQ, compressor or saturator --
@@ -5145,7 +5207,7 @@ end
 local setup = {selected = {}, track_name = "", track_count = 1}
 
 
-local CAT_ORDER_SETUP = {"amp", "mix", "comp", "gate", "fx", "reverb", "pitch", "drum", "synth", "seq"}
+local CAT_ORDER_SETUP = {"amp", "mix", "comp", "gate", "fx", "reverb", "pitch", "drum", "synth", "seq", "analysis"}
 
 -- The selected plugins, in the order they belong in a chain rather than the
 -- order pairs() happens to walk a hash table in. Building a track used to hand
@@ -5536,8 +5598,8 @@ function room_skip.set(track, skip)
   r.GetSetMediaTrackInfo_String(track, room_skip.KEY, skip and "1" or "", true)
 end
 
--- Put a Bluhm Send on every source track and hand each one its own slot.
--- Returns placed, skipped_children, over, cleaned, excluded.
+-- Put a Bluhm Send on the tracks worth hearing and hand each one its own slot.
+-- Returns placed, skipped_children, over, cleaned, excluded, skipped_quiet.
 --
 -- Folder children are skipped. A folder is already a submix, so its parent
 -- carries the whole group's audio; sending the children as well would put the
@@ -5551,8 +5613,62 @@ end
 -- placing teleported because you added a track, and nothing about that was
 -- visible as cause and effect. A track holding a good slot keeps it, new
 -- tracks take what is free, and nothing else moves.
+--
+-- EVERY TRACK THAT DOES NOT GET A SLOT HAS ITS SEND REMOVED, not just the
+-- folder children. A send left behind keeps publishing into whatever slot
+-- number it was given last time, on top of whoever owns that slot now -- two
+-- sources writing one ring, which reads as one of them chopping. The old code
+-- cleaned children but only counted the ones past the limit.
 local function room_place_sends(bus)
-  local placed, skipped_children, over, cleaned, excluded = 0, 0, 0, 0, 0
+  -- What a track is worth to the room, lower being better, or nil to skip it.
+  --
+  -- There are eight slots and no way to be sure which eight matter, so the
+  -- ordering is the opinion: the things that make the noise go first. A session
+  -- with utility tracks parked at the top used to hand every slot to them in
+  -- project order and leave the drums out, which is the whole reason this
+  -- function exists.
+  --
+  -- Identified by fx_ident BASENAME rather than by the type registry. The
+  -- registry has no entry for DrumBanger and none for either BIOMOOG, and a
+  -- filename is what the plugin actually is.
+  --
+  -- A track with no items and no instrument is skipped. That is an empty track,
+  -- and it is also what an aux return looks like -- both are things the room has
+  -- no business hearing, and neither is worth a slot when slots are the scarce
+  -- thing.
+  local function room_track_rank(track)
+    -- A muted track makes no sound, so it has no business holding one of
+    -- eight slots.
+    if r.GetMediaTrackInfo_Value(track, "B_MUTE") == 1 then return nil end
+    local pri = {
+      ["lms_drumbanger.jsfx"]   = 1,
+      ["lms_nuug420.jsfx"]      = 2,
+      ["lms_lil_stinker.jsfx"]  = 2,
+      ["lms_biomoog.jsfx"]      = 2,
+      ["lms_biomoog_poly.jsfx"] = 2,
+      ["lms_drone_voice.jsfx"]  = 2,
+    }
+    local best = nil
+    if r.TrackFX_GetNamedConfigParm then
+      for fi = 0, r.TrackFX_GetCount(track) - 1 do
+        local ok, ident = r.TrackFX_GetNamedConfigParm(track, fi, "fx_ident")
+        if ok and ident and ident ~= "" then
+          local base = ident:lower():match("([^/\\]+)$")
+          local p = base and pri[base]
+          if p and (not best or p < best) then best = p end
+        end
+      end
+    end
+    if best then return best end
+    if r.CountTrackMediaItems(track) > 0 then return 3 end
+    if r.TrackFX_GetInstrument and r.TrackFX_GetInstrument(track) >= 0 then
+      return 3
+    end
+    return nil
+  end
+
+  local placed, skipped_children, over, cleaned = 0, 0, 0, 0
+  local excluded, skipped_quiet = 0, 0
 
   -- The tap belongs dead last: the room should hear the track the way the
   -- master hears it, after the amp and the strip. Returns where it ended up.
@@ -5585,14 +5701,31 @@ local function room_place_sends(bus)
         excluded = excluded + 1
         strip_sends(track)
       else
-        candidates[#candidates + 1] = track
+        local rank = room_track_rank(track)
+        if rank then
+          candidates[#candidates + 1] =
+            {track = track, rank = rank, order = ti}
+        else
+          skipped_quiet = skipped_quiet + 1
+          strip_sends(track)
+        end
       end
     end
   end
 
+  -- Rank first, project order only to break ties, so the result is stable
+  -- across runs and a session does not reshuffle its slots for no reason.
+  -- This is the order in which slots get claimed below, so when there are
+  -- more candidates than slots it is the drums and the synths that keep one.
+  table.sort(candidates, function(a, b)
+    if a.rank ~= b.rank then return a.rank < b.rank end
+    return a.order < b.order
+  end)
+
   -- Pass 1: honour the seating that already exists.
   local taken, need = {}, {}
-  for _, track in ipairs(candidates) do
+  for _, cand in ipairs(candidates) do
+    local track = cand.track
     cleaned = cleaned + room_dedupe_sends(track)
     local list = track_send_indices(track)
     if #list == 0 then
@@ -5640,7 +5773,7 @@ local function room_place_sends(bus)
     end
   end
 
-  return placed, skipped_children, over, cleaned, excluded
+  return placed, skipped_children, over, cleaned, excluded, skipped_quiet
 end
 
 local function room_verb_enable()
@@ -5720,7 +5853,8 @@ local function room_verb_enable()
   end
 
   -- 3. The sends.
-  local placed, skipped_children, over, cleaned, excluded = room_place_sends(bus)
+  local placed, skipped_children, over, cleaned, excluded, skipped_quiet =
+    room_place_sends(bus)
 
   r.PreventUIRefresh(-1)
   r.Undo_EndBlock("Room Verb: build room bus, sends and 100% wet return", -1)
@@ -5735,8 +5869,11 @@ local function room_verb_enable()
     fresh_bus and " (new bus)" or "",
     placed, skipped_children,
     excluded > 0 and string.format(", %d left out by you", excluded) or "",
-    over > 0 and string.format(", %d track(s) left out -- only %d slots exist",
-      over, BLUHM_SEND_SLOTS) or "",
+    (skipped_quiet > 0 and string.format(
+      ", %d empty/aux track(s) skipped", skipped_quiet) or "")
+    .. (over > 0 and string.format(
+      ", %d track(s) left out -- only %d slots exist", over,
+      BLUHM_SEND_SLOTS) or ""),
     cleaned > 0 and string.format(", %d stray send(s) removed", cleaned) or ""))
 end
 
