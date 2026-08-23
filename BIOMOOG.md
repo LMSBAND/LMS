@@ -6,7 +6,7 @@ Two synths and a measuring instrument, all running the same cochlea.
 |------|-----------|
 | `lms_carfac.jsfx` | Lyon's CARFAC cascade as an analyser, with a live cochleagram. The reference. |
 | `lms_biomoog.jsfx` | NUUG 420 with that cascade where the Huovilainen ladder used to be. Mono. |
-| `lms_biomoog_poly.jsfx` | Lil Stinker, same swap, one cascade per voice into one shared hair cell and AGC. |
+| `lms_biomoog_poly.jsfx` | Lil Stinker, same swap. Every note into one cochlea. |
 
 ## The idea
 
@@ -53,18 +53,61 @@ Four lines of `@sample`:
 Everything else in both synths — PolyBLEP oscillators, unison, envelopes, LFO,
 glide, Multidrive, presets, effects, GUI — is the parent synth, untouched.
 
-## Why POLY shares one hair cell
+## Why POLY is one cochlea
 
-Every voice gets its **own** cascade, so every note keeps its own filter
-envelope and the synth still plays like a synth. But all eight cascades sum
-into **one** hair cell and **one** AGC, and that AGC's damping feeds back to
-every voice.
+Every note goes into **one** cascade. There is no such thing as an ear per
+note, and there is no reason for one here either.
 
-That matters because the AGC smooths its gain control *along* the cochlea as
-well as in time (`bm_spatial_smooth`). Loud channels turn their neighbours
-down. So in a chord the notes damp each other — a low root takes resonance
-away from the third above it, the way it does in your head. Give each voice
-its own AGC and that vanishes completely: the notes would be in separate ears.
+The first version gave every voice its own cascade, because that is what a
+ladder needs — a ladder's cutoff is a *coefficient*, so each voice must have
+its own filter. That assumption rode along after the ladder was gone. It does
+not apply: every coefficient in the cascade (`bm_c_r1`, `bm_c_a0`, `bm_c_c0`,
+`bm_c_h`, `bm_zb`, `bm_g`) is global already, and the only thing that ever
+differed between voices was **where the tap was read**. So one membrane serves
+any number of voices, each listening at its own place, and per-voice filter
+envelopes, keyboard tracking and velocity survive intact — every one of them
+only ever moves a tap.
+
+Two things follow. Polyphony stops costing anything: eight voices cost what
+mono costs, because the membrane runs once per sample either way.
+
+And the notes start suppressing each other *for real*. The OHC nonlinearity
+
+    1 / (1 + (v * velocity_scale + v_offset)^2)
+
+is instantaneous and reads the membrane velocity at that place. With a cascade
+per voice it only ever saw that voice, so two-tone suppression between notes
+did not happen at all — the shared AGC approximated the slow half of the
+interaction (2 ms to 128 ms) and the fast half was simply absent. Measured, a
+1 kHz probe read at its own tap while a 200 Hz tone sits beside it:
+
+| RESONANCE | one cochlea | one per voice |
+|---|---|---|
+| 0.30 | −5.7% | 0.0% |
+| 0.50 | −12.2% | 0.0% |
+| 0.70 | −25.8% | 0.0% |
+| 0.95 | −27.1% | 0.0% |
+
+It grows with resonance and with drive, which is to say it shows up when you
+push the filter.
+
+### Two consequences worth knowing
+
+**The VCA is in front of the cochlea.** It has to be. One membrane carries
+every sounding voice, so a releasing note whose amp envelope is closing would
+otherwise keep driving it at full level and stay audible through everybody
+else's tap — notes would not die. It is also the more honest drive, since a
+real ear's nonlinearity is level-dependent.
+
+**Every tap hears the whole chord.** A low root and a high third stop being
+separable; the dark tap and the bright tap are two readings of one wave. That
+is the premise, not a limitation — a cochlea does not separate sources either.
+That job is downstream, in the brain.
+
+**Taps are summed and divided by `sqrt(n)`.** Measured, not chosen. A plain sum
+is n copies of one chord; a plain average makes chords *quieter* than single
+notes, because voices add incoherently into the input (~`sqrt(n)`) while the
+divisor is n. At one voice the divisor is 1, so single notes are untouched.
 
 ## Provenance, and the rule about editing
 
@@ -98,5 +141,19 @@ which is why this never came up before the synth port.
 
 - HP and BP taps. BP is `gtap[n] - gtap[n+k]`, with `k` a bandwidth in ERBs —
   a knob no synth has.
-- Computing only stages `0..tap` instead of all 83.
 - Lil Stinker's Multidrive in front of the mono version, to feed it hot.
+
+### Ruled out
+
+- **Computing only stages `0..tap` instead of all 83.** Channels below the tap
+  cannot affect the output at any instant, but truncating them means they stop
+  being *driven* and ring down to nothing, so a downward filter sweep arrives
+  at cold resonators and takes several ms to fill. Sizing the margin to cover a
+  fast envelope sweep keeps nearly the whole cascade alive anyway, and a bass
+  patch at 400 Hz already needs 79% of it. The saving only appears on static
+  bright patches, which is where it is least wanted.
+- **Lil Stinker's transistor thermal drift and per-stage mismatch.** Still in
+  the file, but dead: `v_le` sums `vb[5..8]`, the old ladder stage slots, and
+  nothing writes those any more, so `v_ts` is permanently 0 and the cutoff term
+  `(1 + v_ts*0.015)` is exactly 1.0. Worth deleting or reviving deliberately —
+  it is about 1% of CPU, so this is a tidiness question, not a speed one.

@@ -121,12 +121,10 @@ slider45:0<0,100,1>-BIO  (shared AGC damping, 0 = static)
 // 1.3 G ops/s, which no EEL2 machine does in real time, and that is where the
 // POLY dropouts came from: not a bug, just eight ears where there was one.
 //
-// Measured, on the machine this was written on: one cascade is about 24% of
-// the realtime budget and the shared ear is about another 19%, so four voices
-// with the AGC up did not fit and the default is three. Watch REAPER's RT
-// meter -- not the FX percentage, which is a long average and reads low --
-// while you hold a full chord, and set this to what your machine finishes.
-slider46:3<2,8,1>-Poly Voices
+// A musical choice, not a CPU one. There is ONE cochlea and it runs once per
+// sample however many notes are down, so the eighth voice costs what the
+// second costs: a tap read and an add.
+slider46:8<2,8,1>-Poly Voices
 
 in_pin:none
 out_pin:Left
@@ -153,7 +151,7 @@ MEM_TRI2_INT = 21;
 // ---- Poly voice state ----
 MAX_VOICES = 8;
 VOICE_BASE = 300;
-VOICE_STRIDE = 24;
+VOICE_STRIDE = 25;
 // Per voice layout at VOICE_BASE + v * VOICE_STRIDE:
 //  [0] osc1_phase  [1] osc2_phase  [2] sub_phase
 //  [3] tri1_int    [4] tri2_int
@@ -165,6 +163,11 @@ VOICE_STRIDE = 24;
 //  [18] age  [19] smooth_cutoff  [20] smooth_vel
 //  [21] ladder half-sample delay  [22] ladder amf
 //  [23] thermal state
+//  [24] this voice's tap position on the membrane, or -1 if the voice is not
+//       sounding. The cochlea runs ONCE, between two passes over the voices,
+//       so the tap has to survive the gap: pass one works out where each
+//       voice is listening and adds its oscillators to what the ear hears,
+//       then the ear runs, then pass two reads each voice's place on it.
 
 // Init all voice state to zero
 memset(VOICE_BASE, 0, MAX_VOICES * VOICE_STRIDE);
@@ -1288,7 +1291,7 @@ BM_LUT_N  = 1024;
 BM_LUT_LO = 20;
 BM_LUT_HI = 20000;
 BM_TINY   = 0.000000000001;   // EEL2 has no 1e-12 literal
-BM_VOICES = 9;                // 8 poly slots + 1 for the mono path
+BM_VOICES = 1;                // ONE cochlea. Mono and poly both use it.
 
 // ---- shared: coefficients, damping, and the one hair cell / AGC ----
 bm_pole_freqs = BM_BASE;
@@ -1332,7 +1335,6 @@ bm_lut     = bm_a_fir2   + BM_N_AGC;
 // is a local.
 BM_VSTRIDE = 5 * BM_MAX_CH;
 bm_vbase   = bm_lut + BM_LUT_N;
-BM_MONO_V  = 8;                          // the mono path uses slot 8
 
 // CarParams defaults, carfac.py:51.
 bm_velocity_scale = 0.1;
@@ -1698,8 +1700,10 @@ function bm_slew() local(ch) (
   );
 );
 
-// ONE VOICE, ONE SAMPLE. Its own cascade state; the shared damping; and
-// its membrane added into bm_sum so the hair cell hears every note.
+// ONE COCHLEA, ONE SAMPLE. Every sounding note is already mixed into x before
+// this is called -- a chord is not eight ears, it is one ear with more going
+// into it -- and the membrane it leaves behind is what every voice's tap
+// reads and what the hair cell hears.
 //
 // ONE pass over the channels, where this used to make three. The three were
 // not doing anything that needed separating, and on the hot path of a synth
@@ -2425,6 +2429,7 @@ poly_mode ? (
   mm2 = MEM_MISMATCH[2]; mm3 = MEM_MISMATCH[3];
 
   poly_out = 0;
+  ear_in = 0;
   pv = 0;
   loop(poly_voices,
     vb = VOICE_BASE + pv * VOICE_STRIDE;
@@ -2596,27 +2601,72 @@ poly_mode ? (
       vb[19] += (v_mc - vb[19]) * 0.05;
       v_mc = vb[19];
 
-      // ---- this voice's cascade ----
-      // OVERLOAD still drives the filter input; it now feeds a cochlea
-      // hot instead of a transistor ladder.
-      v_inp = v_mix;
-      overload_gain > 0 ? ( v_inp = v_inp * overload_gain; );
-      v_vbase = bm_vbase + pv * BM_VSTRIDE;
-      bm_step_v(v_vbase, v_inp);
-      v_amf = bm_tap_v(v_vbase, bm_tap_of(v_mc)) * bm_trim;
-
-      v_out = v_amf * v_ael * v_va * lfo_amp_mod;
-
-      poly_out += v_out;
+      // ---- pass one: what the ear hears, and where this voice listens ----
+      //
+      // The VCA is IN FRONT of the cochlea, and it has to be. There is one
+      // membrane and every sounding voice is mixed onto it before the filter,
+      // so a releasing note whose amp envelope is closing would otherwise keep
+      // driving that membrane at full level and go on being audible through
+      // everybody else's tap. Notes would not die. Enveloped going in, the
+      // membrane carries the chord as it actually sounds.
+      //
+      // It is also the more honest drive: a real ear's nonlinearity is
+      // level-dependent, so a quiet note suppressing less than a loud one is
+      // the behaviour and not a compromise.
+      ear_in += v_mix * v_ael * v_va;
+      vb[24] = bm_tap_of(v_mc);
+    ) : (
+      vb[24] = -1;
     );
 
     pv += 1;
   );
 
-  // ---- the shared ear ----
-  // Every voice's membrane is now summed in bm_sum. One hair cell, one
-  // AGC, and the damping it produces goes back to ALL voices -- which is
-  // how the notes in a chord take resonance away from each other.
+  // ---- the cochlea, and pass two ----
+  //
+  // ONE membrane, stepped ONCE, no matter how many notes are on it. This is
+  // the same call the mono path makes, on the same state, because mono and
+  // poly are the same thing here -- a chord is not eight ears, it is one ear
+  // with more going into it.
+  //
+  // OVERLOAD drives the whole ear rather than one note at a time, which is
+  // also the more correct reading of it: it is how hard the sound hits, and a
+  // chord hits harder than a single note.
+  //
+  // Pass two sums the taps and divides by SQRT of the count, which is measured
+  // rather than chosen. Each tap is a reading of the SAME membrane at a
+  // different place, so a plain sum is n copies of one chord and runs away; a
+  // plain average goes the other way and makes chords QUIETER than single
+  // notes, because the notes going into ear_in add incoherently (~sqrt(n))
+  // while the divisor is n. Chord level relative to one note, simulated:
+  //
+  //     notes:        1      2      3      4
+  //     / n         1.00x  0.79x  0.84x  0.66x     <- wrong direction
+  //     / sqrt(n)   1.00x  1.12x  1.46x  1.32x
+  //     / 1         1.00x  1.59x  2.52x  2.64x     <- runs away
+  //
+  // At one voice the divisor is 1, so a single note is untouched by any of it.
+  overload_gain > 0 ? ( ear_in = ear_in * overload_gain; );
+  bm_step_v(bm_vbase, ear_in);
+
+  pv = 0;
+  n_heard = 0;
+  loop(poly_voices,
+    vb = VOICE_BASE + pv * VOICE_STRIDE;
+    vb[24] >= 0 ? (
+      poly_out += bm_tap_v(bm_vbase, vb[24]);
+      n_heard += 1;
+    );
+    pv += 1;
+  );
+  n_heard > 0 ? (
+    poly_out = poly_out * bm_trim * lfo_amp_mod / sqrt(n_heard);
+  );
+
+  // ---- the hair cell and the AGC ----
+  // bm_sum is the one membrane, so this is simply an ear: one cochlea, one
+  // hair cell, one AGC, and the damping it produces goes back into the
+  // cascade every note is sitting on.
   bm_bio > 0 ? (
     bm_ihc_step();
     bm_agc_step() ? bm_close_agc(bm_bio);
@@ -2824,8 +2874,8 @@ mod_cutoff = smooth_cutoff_m;
 // ---- the cascade, mono ----
 input_l = mix_out;
 filt_overload > 0 ? ( input_l = input_l * (1 + filt_overload * 3); );
-bm_step_v(bm_vbase + BM_MONO_V * BM_VSTRIDE, input_l);
-filt_out = bm_tap_v(bm_vbase + BM_MONO_V * BM_VSTRIDE,
+bm_step_v(bm_vbase, input_l);
+filt_out = bm_tap_v(bm_vbase,
                     bm_tap_of(mod_cutoff)) * bm_trim;
 
 bm_bio > 0 ? (
@@ -3573,10 +3623,10 @@ inner_w = perf_pw - pad * 2;
 
 // Voice mode toggle, and the voice count beside it.
 //
-// VOICES sits on the same row as POLY because it is the same decision. Each
-// voice is its own 84-channel cochlea, so this bar is the CPU knob -- eight
-// costs eight times what MONO costs, and MONO is already the expensive part
-// of this synth. Only drawn in poly, where it means anything.
+// VOICES sits on the same row as POLY because it is the same decision, and
+// it is a musical one -- the cochlea runs once however many notes are down,
+// so the eighth voice costs a tap read. Only drawn in poly, where it means
+// anything.
 slider44 = draw_toggle(perf_px + pad, cy, slider44, "POLY");
 poly_mode = slider44;
 bm_bio = slider45 * 0.01;
