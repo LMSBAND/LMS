@@ -533,6 +533,10 @@ bm_ihc_tau1_in  = 0.000200;
 bm_ihc_tau2_out = 0.001;
 bm_ihc_tau2_in  = 0.010;
 bm_bio = 0;
+// Whether the AGC was running last sample, so that dropping BIO to zero
+// can restore the static damping ONCE instead of leaving bm_dzb/bm_dg
+// being integrated forever with nothing left to recompute them.
+bm_agc_running = 0;
 
 // n_ch is DERIVED: step down half an ERB from 0.85*pi until under 30 Hz.
 // 83 stages at 44.1k. Sound enters at the high-CF end and travels down.
@@ -950,10 +954,20 @@ function bm_agc_step() local(ch, stage, deepest, dec, base, dbase, abase, v) (
 //
 // Divided by a_dec[0] because the AGC updates every 8 samples and the
 // cascade runs every one. Stepping the damping would click; this slews.
+//
+// damp is clamped at 1 as well as at 0. bm_a_mem goes negative whenever a loud
+// negative excursion pins bm_ihc_detect at zero long enough for bm_lpf1 to
+// decay below its resting value, and 1 - bio*negative is greater than 1, which
+// multiplies zb_static past the q <= 0.995 margin bm_set_res leaves and puts
+// the poles outside the unit circle. The cascade then oscillates on its own
+// and goes to inf. One voice rarely swings far enough to get there; BIOMOOG
+// POLY, summing eight membranes into one hair cell, gets there easily and is
+// where this was found. An AGC takes resonance away as things get loud and has
+// no business adding any, so 1 is the right ceiling either way.
 function bm_close_agc(bio) local(ch, damp, zbt, u, newg) (
   ch = 0;
   loop(bm_n_ch,
-    damp = max(1 - bio * bm_a_mem[ch], 0);
+    damp = min(max(1 - bio * bm_a_mem[ch], 0), 1);
     zbt = bm_zb_static[ch] * damp;
     u = zbt / max(bm_c_zr[ch], BM_TINY);
     newg = (bm_c_ga[ch] * u + bm_c_gb[ch]) * u + bm_c_gc[ch];
@@ -1789,9 +1803,20 @@ filt_reso != bm_last_res ? ( bm_set_res(filt_reso); );
 bm_step(mix_out);
 
 // The biology, skipped entirely when BIO is 0.
+//
+// Turning BIO down has to PUT THE DELTAS BACK, not just stop feeding them.
+// bm_step integrates bm_dzb and bm_dg into bm_zb and bm_g every sample no
+// matter what, and bm_close_agc -- the only thing that recomputes them -- runs
+// only while bio > 0. Drop bio to zero and the last deltas keep being added
+// forever, walking bm_zb past the q <= 0.995 margin bm_set_res leaves until
+// the poles leave the unit circle and the cascade takes off. bm_set_res zeroes
+// them, so touching RESONANCE cleared it, which is what made it look random.
 bm_bio > 0 ? (
+  bm_agc_running = 1;
   bm_ihc_step();
   bm_agc_step() ? bm_close_agc(bm_bio);
+) : (
+  bm_agc_running ? ( bm_agc_running = 0; bm_set_res(filt_reso); );
 );
 
 // Cutoff is not a coefficient. It is which tap gets read, so modulating

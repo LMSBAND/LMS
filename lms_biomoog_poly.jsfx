@@ -121,10 +121,12 @@ slider45:0<0,100,1>-BIO  (shared AGC damping, 0 = static)
 // 1.3 G ops/s, which no EEL2 machine does in real time, and that is where the
 // POLY dropouts came from: not a bug, just eight ears where there was one.
 //
-// The default of four is a starting point, not a measurement. Watch the FX
-// CPU meter while you hold a full chord and set it to what your machine
-// actually finishes.
-slider46:4<2,8,1>-Poly Voices
+// Measured, on the machine this was written on: one cascade is about 24% of
+// the realtime budget and the shared ear is about another 19%, so four voices
+// with the AGC up did not fit and the default is three. Watch REAPER's RT
+// meter -- not the FX percentage, which is a long average and reads low --
+// while you hold a full chord, and set this to what your machine finishes.
+slider46:3<2,8,1>-Poly Voices
 
 in_pin:none
 out_pin:Left
@@ -1323,8 +1325,12 @@ bm_a_fir1  = bm_a_fir0   + BM_N_AGC;
 bm_a_fir2  = bm_a_fir1   + BM_N_AGC;
 bm_lut     = bm_a_fir2   + BM_N_AGC;
 
-// ---- per voice: the cascade's own state, 6 arrays ----
-BM_VSTRIDE = 6 * BM_MAX_CH;
+// ---- per voice: the cascade's own state, 5 arrays ----
+// p1, p2, pa (the resonator), pc (AC coupling), po (the membrane the tap
+// reads). There used to be a sixth, py, carrying a value from the first of
+// bm_step_v's three passes to the second; the passes are one pass now and it
+// is a local.
+BM_VSTRIDE = 5 * BM_MAX_CH;
 bm_vbase   = bm_lut + BM_LUT_N;
 BM_MONO_V  = 8;                          // the mono path uses slot 8
 
@@ -1350,6 +1356,10 @@ bm_ihc_tau1_in  = 0.000200;
 bm_ihc_tau2_out = 0.001;
 bm_ihc_tau2_in  = 0.010;
 bm_bio = 0;
+// Whether the AGC was running last sample, so that dropping BIO to zero
+// can restore the static damping ONCE instead of leaving bm_dzb/bm_dg
+// being integrated forever with nothing left to recompute them.
+bm_agc_running = 0;
 bm_trim = 0.06;                // the cascade has about +24 dB of gain
 
 function bm_build_poles() local(pole_hz, hf) (
@@ -1643,10 +1653,31 @@ function bm_agc_step() local(ch, stage, deepest, dec, base, dbase, abase, v) (
 
 // The AGC SCALES whatever the resonance knob asked for, so the player
 // keeps their setting and the biology takes it away as things get loud.
+//
+// damp is clamped to [0, 1] AT BOTH ENDS, and the top end is the one that
+// matters. bm_set_res holds zb_static at q <= 0.995 because q = 1 is the unit
+// circle -- half a percent of margin is all that keeps this cascade from
+// oscillating on its own. damp > 1 spends that margin and the poles go
+// outside: the cascade takes off, every voice reading it goes to inf within a
+// few samples, and inf through the rest of the synth is the crash.
+//
+// damp DOES go above 1, because bm_a_mem goes negative. bm_nap is
+// bm_lpf1 - bm_ihc_rest_output, and a loud negative membrane excursion pins
+// bm_ihc_detect at zero (z = max(0, x + 0.175)), which lets cap1 recover to 1,
+// drives the hair cell output to 0, and leaves bm_lpf1 decaying BELOW its
+// resting value. Negative nap means negative AGC memory means 1 - bio*neg > 1.
+//
+// That is why this only bit in POLY with BIO up. bm_sum is EVERY voice's
+// membrane added together, so a chord swings it several times as far and holds
+// the detector at zero several times as long as one note ever could. The
+// mechanism was always here; mono just never pushed it far enough to find it.
+//
+// Clamping at 1 is also the honest reading of what an AGC is: it takes
+// resonance away as things get loud. It has no business adding any.
 function bm_close_agc(bio) local(ch, damp, zbt, u, newg) (
   ch = 0;
   loop(bm_n_ch,
-    damp = max(1 - bio * bm_a_mem[ch], 0);
+    damp = min(max(1 - bio * bm_a_mem[ch], 0), 1);
     zbt = bm_zb_static[ch] * damp;
     u = zbt / max(bm_c_zr[ch], BM_TINY);
     newg = (bm_c_ga[ch] * u + bm_c_gb[ch]) * u + bm_c_gc[ch];
@@ -1669,10 +1700,35 @@ function bm_slew() local(ch) (
 
 // ONE VOICE, ONE SAMPLE. Its own cascade state; the shared damping; and
 // its membrane added into bm_sum so the hair cell hears every note.
-function bm_step_v(vb_, x) local(ch, v, r, z1o, z2o, io, p1, p2, pa, py,
-                                 pc, po) (
+//
+// ONE pass over the channels, where this used to make three. The three were
+// not doing anything that needed separating, and on the hot path of a synth
+// that runs this whole function once per voice per sample, two extra walks of
+// six 84-entry arrays is most of a third of the cost for nothing.
+//
+// The fusion is exact, and it is worth writing down why, because it looks like
+// it should not be:
+//
+//   Pass 1 at channel ch read and wrote only ch's own resonator state. It
+//   never looked at a neighbour, so its order across channels never mattered.
+//
+//   Pass 2 at ch needed py[ch] -- which pass 1 produced at ch, available right
+//   here -- and io, which comes from ch-1 and so is already in hand. The one
+//   thing to be careful about is p1: pass 2 adds io to it, and pass 1 reads it
+//   as z1o. Fused, iteration ch reads p1[ch] BEFORE writing p1[ch], and no
+//   earlier iteration touches p1[ch], so z1o is still last sample's value
+//   exactly as it was before.
+//
+//   Pass 3 at ch needed only pass 2's io at ch.
+//
+// py is gone entirely as a result: it only ever existed to carry a value from
+// pass 1 to pass 2, and that is now a local. The per-voice block is five
+// arrays instead of six, so there is a sixth less memory to walk as well.
+function bm_step_v(vb_, x) local(ch, v, r, z1o, z2o, n1, n2, io, yv,
+                                 p1, p2, pa, pc, po) (
   p1 = vb_;              p2 = p1 + BM_MAX_CH;  pa = p2 + BM_MAX_CH;
-  py = pa + BM_MAX_CH;   pc = py + BM_MAX_CH;  po = pc + BM_MAX_CH;
+  pc = pa + BM_MAX_CH;   po = pc + BM_MAX_CH;
+  io = x;
   ch = 0;
   loop(bm_n_ch,
     z1o = p1[ch];
@@ -1681,22 +1737,16 @@ function bm_step_v(vb_, x) local(ch, v, r, z1o, z2o, io, p1, p2, pa, py,
     r = bm_c_r1[ch] + bm_zb[ch] * (1.0 /
         (1.0 + sqr(v * bm_velocity_scale + bm_v_offset)));
     pa[ch] = z2o;
-    p1[ch] = r * (bm_c_a0[ch] * z1o - bm_c_c0[ch] * z2o);
-    p2[ch] = r * (bm_c_c0[ch] * z1o + bm_c_a0[ch] * z2o);
-    py[ch] = bm_c_h[ch] * p2[ch];
-    ch += 1;
-  );
-  io = x;
-  ch = 0;
-  loop(bm_n_ch,
-    p1[ch] += io;
-    io = bm_g[ch] * (io + py[ch]);
-    py[ch] = io;
-    ch += 1;
-  );
-  ch = 0;
-  loop(bm_n_ch,
-    v = py[ch] - pc[ch];
+    // n1/n2 both read the OLD z1o and z2o, so they need their own names --
+    // rotating a resonator in place through z1o would feed the new value
+    // straight back into the second half of its own rotation.
+    n1 = r * (bm_c_a0[ch] * z1o - bm_c_c0[ch] * z2o);
+    n2 = r * (bm_c_c0[ch] * z1o + bm_c_a0[ch] * z2o);
+    yv = bm_c_h[ch] * n2;
+    p1[ch] = n1 + io;
+    p2[ch] = n2;
+    io = bm_g[ch] * (io + yv);
+    v = io - pc[ch];
     pc[ch] += bm_ac_coeff * v;
     po[ch] = v;
     bm_sum[ch] += v;
@@ -1705,7 +1755,7 @@ function bm_step_v(vb_, x) local(ch, v, r, z1o, z2o, io, p1, p2, pa, py,
 );
 
 function bm_tap_v(vb_, t) local(i, fr, po) (
-  po = vb_ + 5 * BM_MAX_CH;
+  po = vb_ + 4 * BM_MAX_CH;
   i = min(max(floor(t), 0), bm_n_ch - 2);
   fr = t - i;
   po[i] * (1 - fr) + po[i + 1] * fr;
@@ -2335,6 +2385,29 @@ pw2 = max(0.05, min(0.95, osc2_pw + lfo_pwm_mod));
 // Damping is shared by all voices, so it slews HERE rather than per
 // voice; bm_slew also clears the summing bus the hair cell reads.
 filt_reso != bm_last_res ? ( bm_set_res(filt_reso); );
+
+// Turning BIO down has to PUT THE DELTAS BACK, not just stop feeding them.
+//
+// bm_slew integrates bm_dzb and bm_dg into bm_zb and bm_g every single sample,
+// unconditionally. bm_close_agc is what recomputes those deltas, and it only
+// runs while bio > 0. The arrangement is correct while the AGC is running --
+// close_agc writes a delta worth one eighth of the distance to its target,
+// slew applies it eight times, and the next close_agc recomputes from where it
+// landed -- but the moment bio goes to zero, close_agc stops and slew does
+// NOT. The last deltas written keep being added, once per sample, forever.
+//
+// bm_zb then marches in a straight line instead of holding still. It walks
+// past the q <= 0.995 margin bm_set_res leaves, the poles go outside the unit
+// circle, and the cascade takes off -- the same blow-up as the unclamped damp,
+// arrived at from the other direction, and this one needs the AGC to be OFF.
+// It also explains why it survived turning BIO down: nothing recomputed the
+// deltas, so nothing ever stopped the drift. Touching RESONANCE cleared it,
+// because bm_set_res zeroes them, which made it look intermittent.
+bm_bio > 0 ? (
+  bm_agc_running = 1;
+) : (
+  bm_agc_running ? ( bm_agc_running = 0; bm_set_res(filt_reso); );
+);
 bm_slew();
 
 // ============================================================================
