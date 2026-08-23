@@ -112,6 +112,19 @@ slider42:0<0,6,1{All,Bass,Lead,Pad,Keys,FX,Poly}>-Preset Category
 slider43:0<0,1,1{-,RANDOMIZE!}>-Randomize!
 slider44:0<0,1,1{Mono,Poly 8}>-Voice Mode
 slider45:0<0,100,1>-BIO  (shared AGC damping, 0 = static)
+// How many voices the cochlea is actually asked to run.
+//
+// This is the CPU control, and it has to exist. Every voice gets its OWN
+// 84-channel CARFAC cascade -- roughly 3,300 EEL2 operations per voice per
+// sample, one of them a divide per channel. One cascade is about 160 M ops/s
+// at 48 kHz, which is what MONO costs and why MONO is comfortable. Eight is
+// 1.3 G ops/s, which no EEL2 machine does in real time, and that is where the
+// POLY dropouts came from: not a bug, just eight ears where there was one.
+//
+// The default of four is a starting point, not a measurement. Watch the FX
+// CPU meter while you hold a full chord and set it to what your machine
+// actually finishes.
+slider46:4<2,8,1>-Poly Voices
 
 in_pin:none
 out_pin:Left
@@ -154,6 +167,37 @@ VOICE_STRIDE = 24;
 // Init all voice state to zero
 memset(VOICE_BASE, 0, MAX_VOICES * VOICE_STRIDE);
 voice_age_counter = 0;
+
+// How many of those eight slots are live. MAX_VOICES stays 8 because the
+// memory is cheap and the ALLOCATION is not the problem -- the per-sample work
+// is. Every loop that walks voices walks `poly_voices`, not MAX_VOICES, so
+// lowering this genuinely stops the work rather than just muting the result.
+poly_voices = 0;
+
+// Set the live voice count, and put anything past it properly to sleep.
+//
+// A voice above the new limit is never visited again by any loop, so if it is
+// left gated it becomes a note that is silent, permanently held, and still
+// counted as "not free" the moment the count goes back up -- a stuck voice
+// that only shows up as one missing note in a chord ten minutes later. Clear
+// the gate and both envelopes so raising the count hands back a clean voice.
+// Its cascade state is deliberately left alone: unvisited, it costs nothing,
+// and it will be zero by the time anyone asks for it again.
+function poly_set_voices(n) local(pv, vb) (
+  n = min(MAX_VOICES, max(2, floor(n)));
+  n != poly_voices ? (
+    pv = n;
+    loop(MAX_VOICES - n,
+      vb = VOICE_BASE + pv * VOICE_STRIDE;
+      vb[13] = 0;                          // gate
+      vb[9] = 0; vb[10] = 0;               // amp env stage, level
+      vb[11] = 0; vb[12] = 0;              // filt env stage, level
+      pv += 1;
+    );
+    poly_voices = n;
+  );
+);
+poly_set_voices(slider46);
 
 // Anti-click smoothing for retrigger
 smooth_cutoff_m = 2000;  // mono mode smooth cutoff
@@ -1772,6 +1816,7 @@ master_vol = 10 ^ (slider39 / 20);
 // Voice mode
 poly_mode = slider44;
 bm_bio = slider45 * 0.01;
+poly_set_voices(slider46);
 
 // Glide coefficient
 glide_ms > 0 && glide_on ? (
@@ -2082,6 +2127,7 @@ vel_to_filter = slider38 / 100;
 master_vol = 10 ^ (slider39 / 20);
 poly_mode = slider44;
 bm_bio = slider45 * 0.01;
+poly_set_voices(slider46);
 
 glide_ms > 0 && glide_on ? (
   glide_coeff = exp(-1.0 / (glide_ms * 0.001 * srate));
@@ -2130,7 +2176,7 @@ while (midirecv(offset, msg1, msg2, msg3)) (
       // Check if note already active — retrigger same voice
       use_v = -1;
       pv = 0;
-      loop(MAX_VOICES,
+      loop(poly_voices,
         vb = VOICE_BASE + pv * VOICE_STRIDE;
         vb[14] == msg2 && vb[13] == 1 ? use_v = pv;
         pv += 1;
@@ -2142,7 +2188,7 @@ while (midirecv(offset, msg1, msg2, msg3)) (
         best_steal = 0;
         steal_age = 999999999;
         pv = 0;
-        loop(MAX_VOICES,
+        loop(poly_voices,
           vb = VOICE_BASE + pv * VOICE_STRIDE;
           best_free < 0 && vb[9] == 0 ? best_free = pv;
           vb[18] < steal_age ? ( steal_age = vb[18]; best_steal = pv; );
@@ -2172,7 +2218,7 @@ while (midirecv(offset, msg1, msg2, msg3)) (
     (status == 0x80 || (status == 0x90 && msg3 == 0)) ? (
       // Find voice playing this note and release it
       pv = 0;
-      loop(MAX_VOICES,
+      loop(poly_voices,
         vb = VOICE_BASE + pv * VOICE_STRIDE;
         vb[14] == msg2 && vb[13] == 1 ? (
           vb[13] = 0;  // gate off
@@ -2182,7 +2228,7 @@ while (midirecv(offset, msg1, msg2, msg3)) (
       // Check if any voices still active
       any_gate = 0;
       pv = 0;
-      loop(MAX_VOICES,
+      loop(poly_voices,
         vb = VOICE_BASE + pv * VOICE_STRIDE;
         vb[13] ? any_gate = 1;
         pv += 1;
@@ -2307,7 +2353,7 @@ poly_mode ? (
 
   poly_out = 0;
   pv = 0;
-  loop(MAX_VOICES,
+  loop(poly_voices,
     vb = VOICE_BASE + pv * VOICE_STRIDE;
     v_gate = vb[13];
     v_aes = vb[9];
@@ -2521,7 +2567,7 @@ poly_mode ? (
   amp_env_level = 0;
   filt_env_level = 0;
   pv = 0;
-  loop(MAX_VOICES,
+  loop(poly_voices,
     vb = VOICE_BASE + pv * VOICE_STRIDE;
     vb[10] > amp_env_level ? amp_env_level = vb[10];
     vb[12] > filt_env_level ? filt_env_level = vb[12];
@@ -3452,10 +3498,20 @@ lms_draw_panel(perf_px, row2_y, perf_pw, row2_h, "PERFORM");
 cy = row2_y + floor(28 * S);
 inner_w = perf_pw - pad * 2;
 
-// Voice mode toggle
+// Voice mode toggle, and the voice count beside it.
+//
+// VOICES sits on the same row as POLY because it is the same decision. Each
+// voice is its own 84-channel cochlea, so this bar is the CPU knob -- eight
+// costs eight times what MONO costs, and MONO is already the expensive part
+// of this synth. Only drawn in poly, where it means anything.
 slider44 = draw_toggle(perf_px + pad, cy, slider44, "POLY");
 poly_mode = slider44;
 bm_bio = slider45 * 0.01;
+poly_mode ? (
+  slider46 = floor(draw_bar(perf_px + pad + floor(80 * S), cy,
+    inner_w - floor(80 * S), bar_h, slider46, 2, 8, "VOICES", 1) + 0.5);
+  poly_set_voices(slider46);
+);
 cy += floor(22 * S);
 
 slider36 = draw_toggle(perf_px + pad, cy, slider36, "GLIDE");
