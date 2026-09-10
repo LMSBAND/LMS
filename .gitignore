@@ -53,3 +53,6 @@ CLAUDE_CODE_PLAN.md
 matchering_*.json
 matchering_output.wav
 test_reascript.py
+
+# Ear rig intermediates (rebuild with tools/ear_rig/make_naps.py)
+tools/ear_rig/cache/

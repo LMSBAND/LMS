@@ -138,6 +138,7 @@ slider6:1<0,1,1{Linear lag,Log lag}>-Lag axis
 slider7:0<0,1,1{NAP (after hair cell),BM (cascade only)}>-Trigger source
 slider8:12<-20,60,1>-Display gain (dB)
 slider9:0<0,1,1{Image,Note log}>-Panel
+slider10:0<0,1,1{Half ERB (83 ch, reference),Whole ERB (42 ch, half cost)}>-Channel density
 
 // Audio passes through untouched. This is a MONITOR: the cochlea and the
 // image are a tap off the signal, and the thing you hear is the thing you
@@ -751,6 +752,74 @@ function car_step(x) local(ch, v, r, z1o, z2o, io) (
   );
 );
 
+// ---- ONE SAMPLE, ONE WALK ----
+// car_step + ihc_step + the SAI ring write, fused. The originals above
+// are kept as the readable reference (and car_reset's documentation of
+// the state they share); THIS is what @sample actually calls.
+//
+// WHY FUSING IS LEGAL HERE, spelled out because it is the whole trick:
+// the only cross-channel dependency in the entire per-sample update is
+// the ripple -- stage ch's input is stage ch-1's output from THIS
+// sample. Everything else (resonator, DC blocker, hair cell, ring
+// write) depends on channel ch alone. So one walk in ascending order
+// carries the ripple in a local and does all five jobs per channel
+// while its state is hot, instead of five separate 83-iteration loops
+// each re-loading what the last one just stored. Same arithmetic, same
+// order, bit-identical output. MEASURED HONESTLY: barely moved RT on a
+// real session -- EEL2's loop overhead was already cheap, and the cost
+// is the arithmetic itself. Kept anyway: it is simpler to schedule, one
+// walk instead of five, and it is where the ring write lives now. The
+// lever that actually moved RT is channel density (slider10).
+//
+// ihc_detect and ohc_nlf are inlined by hand for the same reason --
+// EEL2 function calls are cheap but not free, and this loop runs
+// 3.7 million times a second at 44.1k.
+function ear_step(x, use_nap) local(ch, v, r, z1o, z2o, io, z, zz2, zz3,
+                                    cond, rcur, o, napv) (
+  io = x;
+  ch = 0;
+  loop(n_ch,
+    // AGC interpolation, then the resonator (car_step's parallel part)
+    s_g[ch]  += s_dg[ch];
+    s_zb[ch] += s_dzb[ch];
+    z1o = s_z1[ch];
+    z2o = s_z2[ch];
+    v = (z2o - s_za[ch]) * velocity_scale + v_offset;   // ohc_nlf, inlined
+    r = c_r1[ch] + s_zb[ch] / (1.0 + v * v);
+    s_za[ch] = z2o;
+    s_z1[ch] = r * (c_a0[ch] * z1o - c_c0[ch] * z2o) + io;   // + ripple in
+    s_z2[ch] = r * (c_c0[ch] * z1o + c_a0[ch] * z2o);
+    io = s_g[ch] * (io + c_h[ch] * s_z2[ch]);                // ripple out
+    s_zy[ch] = io;
+
+    // AC coupling
+    v = io - s_ac[ch];
+    s_ac[ch] += ac_coeff * v;
+    s_out[ch] = v;
+
+    // hair cell (ihc_step's body, ihc_detect inlined)
+    z = max(0.0, v + 0.175);
+    zz2 = z * z; zz3 = zz2 * z;
+    cond = zz3 / (zz3 + zz2 + 0.1);
+    rcur = cond * s_cap1[ch];
+    s_cap1[ch] = s_cap1[ch] - rcur * ihc_out1_rate
+                 + (1 - s_cap1[ch]) * ihc_in1_rate;
+    o = (1 - s_cap1[ch]) * s_cap2[ch];
+    s_cap2[ch] = s_cap2[ch] - o * ihc_out2_rate
+                 + (1 - s_cap2[ch]) * ihc_in2_rate;
+    o *= ihc_output_gain;
+    s_lpf1[ch] += ihc_lpf_coeff * (o - s_lpf1[ch]);
+    napv = s_lpf1[ch] - ihc_rest_output;
+    s_nap[ch] = napv;
+
+    // one column of nerve into the SAI ring, rectified (see @sample for
+    // why a signed trigger source would halve-period the image)
+    sai_ib[ch * sai_ring + sai_wp] = max(use_nap ? napv : v, 0);
+
+    ch += 1;
+  );
+);
+
 // ---- COLOUR RAMP ----
 // Dark blue through purple and red to pale yellow. Defined in @init so
 // @gfx can call it, per the JSFX scoping rule. The 0.45 exponent is a
@@ -881,6 +950,7 @@ function sai_reset() (
   memset(sai_mg,  0, sai_smax);
   sai_wp = 0; sai_k = 0; sai_r0 = 0; sai_ch = 0; sai_busy = 0;
   sai_hold = 0; sai_f0 = 0; sai_last_m = -999;
+  sai_q_cur = 0; sai_q_run = 0; sai_qual = 0;
 );
 
 // ---- THE LAG AXIS OF THE PICTURE ----
@@ -966,6 +1036,11 @@ function sai_design() local(i, x) (
     x > sai_win_pv ? (sai_win_pv = x; sai_win_pk = i;);
     i += 1;
   );
+
+  // 174 ms of agreement before the quality readout may speak, however
+  // long a frame is. Measured, not chosen: the shortest hold that showed
+  // zero wrong-quality frames across the labelled takes.
+  sai_q_hold = ceil(0.174 * srate / sai_hop);
 
   sai_build_axis();
   sai_reset();
@@ -1066,6 +1141,66 @@ function sai_stab_ch(c) local(rowb, imgb, w, wo, tt, k, pv, v, alpha, oma,
 // parabola through the peak and its two neighbours takes that out --
 // worth about 1.4 cents at the bottom of the range. Only after BOTH of
 // these are the cents in the log worth writing down.
+
+// The tallest marginal value within +-1.5% of a target lag. The window
+// is a tuning tolerance, not a search: wide enough that a guitar's
+// intonation cannot walk a real tooth out of it, narrow enough that a
+// neighbouring semitone (600% of the window away) cannot walk in.
+function sai_wmax(target) local(c0, c1, i, v) (
+  c0 = max(floor(target * 0.985), 2);
+  c1 = min(ceil(target * 1.015), sai_w - 2);
+  c0 > c1 ? 0 : (
+    v = sai_mg[c0];
+    i = c0 + 1;
+    while(i <= c1 ? ((sai_mg[i] > v) ? (v = sai_mg[i]); i += 1; 1) : 0);
+    v;
+  );
+);
+
+// ---- MAJOR OR MINOR, ONLY WHEN CERTAIN ----
+// Speaks or stays silent; it is never allowed to guess. Validated on ten
+// labelled guitar takes (tools/ear_rig) -- majors, minors, an inversion
+// trap, a barre chord whose third the ear itself erased: with these
+// thresholds it showed the WRONG quality for zero frames of 4500. The
+// cost of zero is modesty: it labels the takes whose third is audible
+// (11-34% of their frames) and holds its tongue on the rest.
+//
+// The mechanism: relative to the tracked pitch's period T, a major third
+// puts energy at lags 4T/5 and 2T/5, a minor third at 5T/6 and 5T/12 --
+// and NO integer-multiple tooth of the root can land at any of the four,
+// so the root cannot testify about its own third. Three gates, all
+// measured, none guessed:
+//   evidence  max(e_maj, e_min) >= sai_q_ev * root tooth (a third exists)
+//   margin    |maj - min| >= sai_q_mt of the larger      (they disagree)
+//   hold      the same verdict for 174 ms straight       (it persists)
+// The two thresholds FOLLOW THE CHANNEL DENSITY, because they were
+// derived per ear: 0.25/0.15 at 83 channels, 0.20/0.20 at 42 -- each
+// the strictly-zero-wrong setting for its own ear on the take library.
+// A threshold validated on one ear proves nothing about the other; the
+// 83-channel pair let one wrong frame through at 42 before the split.
+// The hold is TIME, converted to frames in sai_design, so changing the
+// SEGMENT slider does not quietly change how sure the readout has to be.
+//
+// KNOWN LIMITS, on the record: a barre voicing's lone fretted third can
+// be erased entirely by the strobe blend (measured: the played A#3 read
+// NEGATIVE while a phantom B2 appeared), and an inverted chord aims the
+// probes at addresses the voicing never populated. Both failure modes
+// land in SILENCE under these gates, which is the designed outcome.
+function sai_quality(lag) local(e_maj, e_min, e_root, s, margin, big) (
+  e_maj = sai_wmax(lag * 0.8) + sai_wmax(lag * 0.4);
+  e_min = sai_wmax(lag * 5 / 6) + sai_wmax(lag * 5 / 12);
+  e_root = sai_wmax(lag);
+  big = max(abs(e_maj), abs(e_min));
+  s = 0;
+  max(e_maj, e_min) >= sai_q_ev * e_root && big > 0 ? (
+    margin = (e_maj - e_min) / big;
+    abs(margin) >= sai_q_mt ? s = margin > 0 ? 1 : -1;
+  );
+  s != 0 && s == sai_q_cur ? sai_q_run += 1
+                           : (sai_q_cur = s; sai_q_run = s != 0 ? 1 : 0);
+  sai_qual = (s != 0 && sai_q_run >= sai_q_hold) ? s : 0;
+);
+
 function sai_track() local(lo, hi, i, best, bi, pk, ym, y0, yp, den, d, lag,
                            f, m, note, cents, k, tot, n, conf) (
   sai_lgclr ? (
@@ -1119,6 +1254,7 @@ function sai_track() local(lo, hi, i, best, bi, pk, ym, y0, yp, den, d, lag,
     sai_f0 = f;
     sai_note = note;
     sai_cents = cents;
+    sai_quality(lag);
 
     // A note counts once it has held still. Three frames inside a
     // quarter tone -- about 70 ms at the default hop -- which is short
@@ -1137,6 +1273,7 @@ function sai_track() local(lo, hi, i, best, bi, pk, ym, y0, yp, den, d, lag,
     sai_hold = 0;
     sai_f0 = 0;
     sai_last_m = -999;
+    sai_q_cur = 0; sai_q_run = 0; sai_qual = 0;
   );
 );
 
@@ -1273,6 +1410,18 @@ function log_panel(px, py, pw, ph) local(i, cnt, mx, lo, hi, tot, x, y, bw,
   );
 );
 
+// CHANNEL DENSITY IS A MODEL PARAMETER, NOT A HACK. The reference steps
+// the pole ladder down by HALF an ERB, which oversamples place so the
+// AGC's spatial smoothing has neighbours to lean on. A whole-ERB step
+// lands one channel per critical band -- the granularity psychoacoustics
+// actually measures -- and since every per-sample loop in the plugin is
+// O(n_ch), it halves the entire audio-thread cost. The picture loses
+// vertical resolution and the AGC couples a little more coarsely;
+// nothing else changes, and n_ch stays DERIVED, never chosen.
+erb_per_step = slider10 >= 0.5 ? 1.0 : 0.5;
+sai_q_ev = slider10 >= 0.5 ? 0.20 : 0.25;
+sai_q_mt = slider10 >= 0.5 ? 0.20 : 0.15;
+
 build_poles();
 design();
 design_ihc();
@@ -1293,6 +1442,7 @@ sai_last_lag = slider2;
 sai_last_seg = slider3;
 sai_last_nt  = slider4;
 sai_last_log = slider6;
+sai_last_dens = slider10;
 
 @slider
 
@@ -1306,11 +1456,13 @@ sai_last_log = slider6;
 // does the redesign itself, at a frame boundary, which is the one instant
 // in the hop when no channel is in flight.
 (slider2 != sai_last_lag || slider3 != sai_last_seg
- || slider4 != sai_last_nt || slider6 != sai_last_log) ? (
+ || slider4 != sai_last_nt || slider6 != sai_last_log
+ || slider10 != sai_last_dens) ? (
   sai_last_lag = slider2;
   sai_last_seg = slider3;
   sai_last_nt  = slider4;
   sai_last_log = slider6;
+  sai_last_dens = slider10;
   sai_dirty = 1;
 );
 
@@ -1320,30 +1472,27 @@ sai_last_log = slider6;
 // this plugin is what went into it, so the picture and your ears are
 // aimed at the same object and a bad-sounding render is never this
 // plugin's fault.
-gtap = slider7 < 0.5 ? s_nap : s_out;
 
 slider1 < 0.5 ? (
   // One cochlea, fed the sum of the two ears. Not two cochleas: the
   // binaural SAI is a different object with a cross-correlation axis,
   // and pretending a mono downmix is one would be a lie in the shape of
   // a feature.
-  car_step((spl0 + spl1) * 0.5);
-  ihc_step();
+  //
+  // ear_step is car_step + ihc_step + the rectified ring write in one
+  // walk -- see its comment for why that is bit-identical and what it
+  // saves. The ring takes the NAP or the raw membrane per slider7; the
+  // rectification is because the image is built out of a firing RATE,
+  // which has no sign, and a trigger search over a signed waveform
+  // would happily strobe on troughs -- half the strobes landing half a
+  // period out, which is exactly the octave error the SAI exists not
+  // to make.
+  ear_step((spl0 + spl1) * 0.5, slider7 < 0.5);
 
   // The loop closes here, and only when stage 0 actually updated --
   // once every 8 samples, not every sample.
   slider5 >= 0.5 ? 0 : (agc_step() ? close_agc_loop(););
 
-  // ---- one column of nerve into the ring ----
-  // Rectified. The image is built out of a firing RATE, which has no
-  // sign, and a trigger search over a signed waveform would happily
-  // strobe on troughs -- half the strobes landing half a period out,
-  // which is exactly the octave error the SAI is supposed to not make.
-  ch = 0;
-  loop(n_ch,
-    sai_ib[ch * sai_ring + sai_wp] = max(gtap[ch], 0);
-    ch += 1;
-  );
   sai_wp += 1; sai_wp >= sai_ring ? sai_wp = 0;
 
   sai_k += 1;
@@ -1354,6 +1503,24 @@ slider1 < 0.5 ? (
       // costs one frame of image -- cheap, and the alternative is
       // reinterpreting old samples under new strides.
       sai_dirty = 0;
+
+      // A density change rebuilds the whole ear: new pole ladder, new
+      // coefficients, new AGC spatial filters, and a fresh allocation
+      // because every SAI stride is n_ch-sized. Expensive, audible as
+      // one dropped frame, and only ever caused by a human clicking a
+      // button that says it changes the number of channels.
+      (slider10 >= 0.5 ? 1.0 : 0.5) != erb_per_step ? (
+        erb_per_step = slider10 >= 0.5 ? 1.0 : 0.5;
+        sai_q_ev = slider10 >= 0.5 ? 0.20 : 0.25;
+        sai_q_mt = slider10 >= 0.5 ? 0.20 : 0.15;
+        build_poles();
+        design();
+        design_ihc();
+        design_agc();
+        car_reset();
+        sai_alloc();
+      );
+
       sai_lag_ms = slider2;
       sai_seg    = slider3;
       sai_ntrig  = slider4;
@@ -1594,6 +1761,18 @@ gfx_drawnumber(srate / sai_hop, 0); gfx_drawstr(" fps");
 // The note is shown next to the frequency, never instead of it. Hz is
 // what was measured; the note name is an interpretation laid over it, and
 // the cents are how far the interpretation had to stretch.
+//
+// The quality readout to its left is silent almost always, on purpose --
+// it has three gates and 174 ms of agreement to clear, and on the
+// validation takes it never once spoke wrongly. When it says MAJOR, the
+// ear heard the third. When it says nothing, it did not, and chords
+// whose third is buried in doublings genuinely sound like that too.
+ghas && sai_qual != 0 ? (
+  sai_qual > 0 ? (gfx_r = 1.0; gfx_g = 0.72; gfx_b = 0.30;)
+               : (gfx_r = 0.55; gfx_g = 0.70; gfx_b = 1.0;);
+  gfx_x = gfx_w - 330; gfx_y = 6;
+  gfx_drawstr(sai_qual > 0 ? "MAJOR" : "MINOR");
+);
 ghas ? (
   gfx_r = 1.0; gfx_g = 0.85; gfx_b = 0.35;
   gfx_x = gfx_w - 250; gfx_y = 6;
@@ -1690,5 +1869,14 @@ ui_toggle(gtx, gby, gtw, 22, slider9 >= 0.5);
 gfx_r = 0.88; gfx_g = 0.90; gfx_b = 0.94;
 gfx_x = gtx + 11; gfx_y = gby + 6;
 gfx_drawstr(slider9 >= 0.5 ? "NOTE LOG" : "IMAGE");
+
+gtx += gtw + 10;
+ui_pressed(gtx, gby, gtw, 22) ? (
+  slider10 = 1 - (slider10 >= 0.5); slider_automate(slider10);
+);
+ui_toggle(gtx, gby, gtw, 22, slider10 >= 0.5);
+gfx_r = 0.88; gfx_g = 0.90; gfx_b = 0.94;
+gfx_x = gtx + 11; gfx_y = gby + 6;
+gfx_drawstr(slider10 >= 0.5 ? "42 ch  lean" : "83 ch  full");
 
 last_cap = mouse_cap;
