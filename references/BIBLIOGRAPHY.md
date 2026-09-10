@@ -68,13 +68,28 @@ and `lms_biomoog_poly.jsfx` run the same cascade as their filter.
 Richard F. Lyon et al., *CARFAC* reference implementation, `google/carfac`.
 <https://github.com/google/carfac> — Apache-2.0.
 Pinned at commit `4cdb95eefd2161bc0c64566d2ee3f05637a00d51`, files
-`python/src/carfac/np/carfac.py` and `python/src/carfac/sai.py`.
+`python/src/carfac/np/carfac.py` and `cpp/sai.cc`.
 Used by: `lms_carfac.jsfx` is a direct EEL2 port of `design_filters`,
 `car_step`, `design_ihc`, `ihc_step` and the AGC from that reference, verified
 per-sample against it — design coefficients bit-identical at float64 and the
 whole ear agreeing to 5.9e-08 per sample on real drums. The cochlea section of
 `lms_biomoog.jsfx` and `lms_biomoog_poly.jsfx` is copied from that port.
+`lms_sai.jsfx` adds `SAIBase::StabilizeSegment`, which is in the C++ tree and
+NOT in the Python one — there is no `python/.../sai.py` to port, and the
+earlier line here that named one was wrong. The port is checked against a
+NumPy transcription of `cpp/sai.cc` and agrees to 0.0e+00, bit for bit, on a
+twelve-frame run; the parameter defaults are `cpp/pitchogram_pipeline.h`'s.
 Apache-2.0 code inside a GPL-3.0 work; the notices are on the files.
+
+**`patterson-1995`** — `rationale`
+Roy D. Patterson, Mike H. Allerhand and Christian Giguère, *Time-domain
+modeling of peripheral auditory processing: A modular architecture and a
+software platform*, JASA 98(4), 1890–1894, 1995.
+The origin of strobed temporal integration and of the term "stabilized
+auditory image". Not implemented here — `lms_sai.jsfx` implements Lyon's
+version of the idea, which picks its strobes by a tapered peak search inside
+overlapping windows rather than by Patterson's adaptive threshold. Cited so
+that the name in that file's comments points somewhere.
 
 **`lewicki-2002`** — `rationale`
 Michael S. Lewicki, *Efficient coding of natural sounds*, Nature Neuroscience

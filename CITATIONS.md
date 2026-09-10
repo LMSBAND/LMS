@@ -10,6 +10,7 @@ Used at:
 
 - `lms_faker.jsfx:26` — YIN f0 estimator
 - `lms_pitch_detector.jsfx:23` — YIN f0 estimator
+- `lms_sai.jsfx:1061` — first-peak-over-threshold, not argmax
 
 ## google-carfac
 
@@ -22,6 +23,8 @@ Used at:
 - `lms_carfac.jsfx:9` — EEL2 port of design_filters, car_step, design_ihc, ihc_step, AGC
 - `lms_intuition_pump.jsfx:9` — EEL2 port of design_filters, car_step, design_ihc, ihc_step, AGC
 - `lms_intuition_pump.jsfx:76` — the reference this was copied from, via lms_carfac
+- `lms_sai.jsfx:9` — EEL2 port of SAIBase::StabilizeSegment (cpp/sai.cc)
+- `lms_sai.jsfx:82` — EEL2 port of design_filters, car_step, design_ihc, ihc_step, AGC
 
 ## huovilainen-2004
 
@@ -61,6 +64,8 @@ Used at:
 - `lms_carfac.jsfx:10` — cascade of asymmetric resonators, two-cap hair cell, four-stage AGC
 - `lms_intuition_pump.jsfx:10` — cascade of asymmetric resonators, two-cap hair cell, four-stage AGC
 - `lms_intuition_pump.jsfx:75` — the model being deformed
+- `lms_sai.jsfx:10` — the stabilized auditory image, ch. 18
+- `lms_sai.jsfx:83` — cascade of asymmetric resonators, two-cap hair cell, four-stage AGC
 
 ## parker-zavalishin-lebivic-2016
 
@@ -71,6 +76,14 @@ Julian Parker, Vadim Zavalishin and Efflam Le Bivic, *Reducing the Aliasing of
 Used at:
 
 - `lms_core.jsfx-inc:156` — antiderivative antialiasing
+
+## patterson-1995
+
+Roy D. Patterson, Mike H. Allerhand and Christian Giguère, *Time-domain
+
+Used at:
+
+- `lms_sai.jsfx:11` — strobed temporal integration, the idea being used
 
 ## rbj-cookbook
 

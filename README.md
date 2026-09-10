@@ -76,6 +76,7 @@ Free, open source mixing tools for REAPER. 11 density-aware amp sims, 4 synths (
 | Plugin | What it does |
 |--------|-------------|
 | `lms_carfac.jsfx` | CARFAC — Lyon's cochlear cascade as a measuring instrument, with a live cochleagram |
+| `lms_sai.jsfx` | CARFAC SAI — the same cochlea, plotted against lag instead of time. A pitched sound stands still as a ridge at 1/f0; noise does not. Audio passes through untouched |
 
 How the cochlear filter works, and why the poly version shares one hair cell: **[BIOMOOG.md](BIOMOOG.md)**.
 
