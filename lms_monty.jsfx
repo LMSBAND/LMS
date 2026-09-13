@@ -2157,7 +2157,7 @@ function mty_match_step(kmax) local(k, n, i, nb, fs, pred, tx, ty, tz,
         ev = slider11 * pred + fs;
       );
       mty_ev[ob * MTY_NMAX + i] = ev;
-      ev > mty_E[ob] ? mty_E[ob] = ev;
+      ev > mty_E[ob] ? (mty_E[ob] = ev; mty_Epos[ob] = i;);
       mw_ni += 1;
       mw_ni >= n ? (mw_ni = 0; mw_ob += 1;);
     );
@@ -2279,6 +2279,10 @@ mty_cmc  = mty_auth + MTY_NOBJ;       // [ob] challenge credit -- PER
                                       // cases at once and one global
                                       // clipboard zeroed whichever
                                       // case wasn't speaking
+mty_Epos = mty_cmc + MTY_NOBJ;        // [ob] argmax evidence node: WHERE
+                                      // on the object the sound is now,
+                                      // which makes its strongest
+                                      // outgoing edge a PREDICTION
 
 // One tick per SAI frame: claim if unclaimed, heartbeat, publish,
 // then read the field and rule. Everything through gmem; nothing
@@ -3075,6 +3079,71 @@ ghas ? (
     gob += 1;
   );
   gfx_a = 1;
+
+  // ---- THE ARROWS ----
+  // The best object's learned transitions drawn faint, and THE arrow
+  // drawn bright: from the node the evidence says we are on, along
+  // its most-walked outgoing edge, to the note the object expects
+  // next -- what AND when, read off the order memory and the
+  // successor's stored interval. Monty's prediction, visible.
+  gao = mty_best >= 0 && mty_bestE > 0.30 && !mty_bgwin ? mty_best : -1;
+  gao >= 0 && mty_n[gao] > 1 ? (
+    mty_col(gao, 0.13);
+    gi = 0;
+    loop(mty_n[gao],
+      gj = 0;
+      loop(mty_n[gao],
+        mty_edge[gao * MTY_NMAX * MTY_NMAX + gi * MTY_NMAX + gj] > 0 ? (
+          gnb = mty_nodes + (gao * MTY_NMAX + gi) * MTY_STRIDE;
+          gx = ggx + (gnb[0] - ggm0) * ggw / (ggm1 - ggm0);
+          gy = ggy + (ggp1 - gnb[1]) * ggh / (ggp1 - ggp0);
+          gnb = mty_nodes + (gao * MTY_NMAX + gj) * MTY_STRIDE;
+          gx2 = ggx + (gnb[0] - ggm0) * ggw / (ggm1 - ggm0);
+          gy2 = ggy + (ggp1 - gnb[1]) * ggh / (ggp1 - ggp0);
+          gfx_line(gx, gy, gx2, gy2, 1);
+        );
+        gj += 1;
+      );
+      gi += 1;
+    );
+
+    // THE arrow
+    gpos = mty_Epos[gao];
+    gpos >= 0 && gpos < mty_n[gao] ? (
+      gnx = -1; gnv = 0;
+      gj = 0;
+      loop(mty_n[gao],
+        mty_edge[gao * MTY_NMAX * MTY_NMAX + gpos * MTY_NMAX + gj] > gnv ? (
+          gnv = mty_edge[gao * MTY_NMAX * MTY_NMAX + gpos * MTY_NMAX + gj];
+          gnx = gj;
+        );
+        gj += 1;
+      );
+      gnx >= 0 ? (
+        gnb = mty_nodes + (gao * MTY_NMAX + gpos) * MTY_STRIDE;
+        gx = ggx + (gnb[0] - ggm0) * ggw / (ggm1 - ggm0);
+        gy = ggy + (ggp1 - gnb[1]) * ggh / (ggp1 - ggp0);
+        gnb = mty_nodes + (gao * MTY_NMAX + gnx) * MTY_STRIDE;
+        gx2 = ggx + (gnb[0] - ggm0) * ggw / (ggm1 - ggm0);
+        gy2 = ggy + (ggp1 - gnb[1]) * ggh / (ggp1 - ggp0);
+        mty_col(gao, 0.9);
+        gfx_line(gx, gy, gx2, gy2, 1);
+        gfx_circle(gx2, gy2, 4, 0, 1);
+        gfx_circle(gx2, gy2, 5, 0, 1);
+        // the claim, in words: NEXT <note>, and in how long if the
+        // successor carries an interval
+        gfx_x = ggx + ggw - 150; gfx_y = ggy + 4;
+        gfx_drawstr("NEXT ");
+        gfx_drawstr(note_name(floor(gnb[0] + 0.5) % 12));
+        gfx_drawnumber(floor(floor(gnb[0] + 0.5) / 12) - 1, 0);
+        gnb[8] != MTY_ZNONE ? (
+          gfx_drawstr("  in ");
+          gfx_drawnumber(pow(2, gnb[8]), 2);
+          gfx_drawstr("s");
+        );
+      );
+    );
+  );
 
   // the current percept: a ring, in the best object's color when there
   // is a verdict, white when there is not
