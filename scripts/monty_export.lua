@@ -131,7 +131,7 @@ local function slot_section(out, ob, nodes, ver)
   end
   out[#out + 1] = string.format(
     "\n## %s -- %d nodes%s\n", label, #nodes,
-    #nodes >= NMAX and "  (FULL: the graph hit its cap; later percepts only refined, never added)" or "")
+    #nodes >= NMAX and "  (FULL: at cap; new held notes evict the least-visited node)" or "")
   out[#out + 1] = string.format(
     "pitch %s .. %s | place %.0f .. %.0f Hz | mean salience %.2f | %d percepts absorbed\n",
     note_name(mmin), note_name(mmax), hz(pmin), hz(pmax), sal / #nodes, math.floor(hits + 0.5))

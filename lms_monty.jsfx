@@ -1713,13 +1713,30 @@ function mty_learn(ob) local(nb, i, n, dx, dy, best, bi, d2, h, k) (
     k = 0;
     loop(4, nb[3 + k] = (nb[3 + k] * h + p_tim[k]) / (h + 1); k += 1;);
     nb[7] = h + 1;
-  ) : n < MTY_NMAX ? (
-    nb = mty_nodes + (ob * MTY_NMAX + n) * MTY_STRIDE;
+  ) : (
+    n < MTY_NMAX ? (
+      i = n;
+      mty_n[ob] = n + 1;
+    ) : (
+      // FULL is not a wall, it is a pecking order: a fresh held note
+      // evicts the least-visited node -- which, in a graph that spent
+      // its budget on pre-take static, is a hits=1 crumb. The graph
+      // heals under continued teaching instead of freezing its junk.
+      i = 0; bi = 0; best = mty_nodes[ob * MTY_NMAX * MTY_STRIDE + 7];
+      i = 1;
+      loop(MTY_NMAX - 1,
+        h = mty_nodes[(ob * MTY_NMAX + i) * MTY_STRIDE + 7];
+        h < best ? (best = h; bi = i;);
+        i += 1;
+      );
+      i = bi;
+      mty_ev[ob * MTY_NMAX + i] = 0;    // the evictee's evidence dies too
+    );
+    nb = mty_nodes + (ob * MTY_NMAX + i) * MTY_STRIDE;
     nb[0] = p_m; nb[1] = p_place; nb[2] = p_sal;
     k = 0;
     loop(4, nb[3 + k] = p_tim[k]; k += 1;);
     nb[7] = 1;
-    mty_n[ob] = n + 1;
   );
 );
 
@@ -2156,20 +2173,30 @@ slider1 < 0.5 ? (
         mty_trail[(mty_ti % MTY_TRAILN) * 3 + 2] = mty_frames;
         mty_ti += 1;
 
-        // the body learning its own noise floor: a salient percept
-        // ~18 dB under the recent music is the room talking, and it
-        // feeds the BG graph on its own -- and claims the frame, so
-        // an armed object slot cannot swallow it
-        bgauto = slider22 >= 0.5 && lv_loud > 0.00001
-                 && p_lv < 0.12 * lv_loud;
-        bgauto ? mty_learn(MTY_BG)
-        : (
-          // manual learning, with the room as gatekeeper: teaching
-          // the room takes everything, teaching an object skips any
-          // percept the room's graph already explains at 0.80+
-          slider15 >= 1 && slider15 <= MTY_NOBJ ? (
-            (slider15 - 1 == MTY_BG || mty_bg_fs() < 0.80) ?
-              mty_learn(slider15 - 1);
+        // LEARNING NEEDS A HELD NOTE -- the note log's own rule
+        // (3 frames inside a quarter tone), reused for the same
+        // reason it was earned there. Without it, the second of room
+        // noise before a take appends a node per frame (a noisy pitch
+        // estimate never lands in the same 3 mm twice) and the whole
+        // 96-node budget is spent on static before bar one. Measured
+        // in the field by Bryan: slots hitting FULL before he played.
+        // Matching stays per-frame; only APPENDING waits for a note.
+        sai_hold >= 3 ? (
+          // the body learning its own noise floor: a salient percept
+          // ~18 dB under the recent music is the room talking, and it
+          // feeds the BG graph on its own -- and claims the frame, so
+          // an armed object slot cannot swallow it
+          bgauto = slider22 >= 0.5 && lv_loud > 0.00001
+                   && p_lv < 0.12 * lv_loud;
+          bgauto ? mty_learn(MTY_BG)
+          : (
+            // manual learning, with the room as gatekeeper: teaching
+            // the room takes everything, teaching an object skips any
+            // percept the room's graph already explains at 0.80+
+            slider15 >= 1 && slider15 <= MTY_NOBJ ? (
+              (slider15 - 1 == MTY_BG || mty_bg_fs() < 0.80) ?
+                mty_learn(slider15 - 1);
+            );
           );
         );
         mty_start_match();
