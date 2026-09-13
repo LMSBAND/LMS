@@ -92,7 +92,7 @@ local function parse_brain(raw)
   local nobj = ver == 1 and NOBJ_V1 or NOBJ_V2
   local stride = ver >= 3 and 9 or 8      -- v3 added z (log2 IOI seconds)
   -- v4 appends the occurrence memory after the node block: 3 per slot
-  if ver < 1 or ver > 8 then return nil, ver end
+  if ver < 1 or ver > 9 then return nil, ver end
   local brain = { ver = ver, slots = {} }
   local base = 1 + nobj
   for ob = 1, nobj do
@@ -142,6 +142,11 @@ local function parse_brain(raw)
         brain.auth = {}
         local a0 = e0 + nobj * NMAX * NMAX
         for ob = 1, nobj do brain.auth[ob] = floats[a0 + ob] or 1 end
+        if ver >= 9 then
+          local k0 = a0 + nobj + nobj + nobj * 8 * 5   -- past auth, cexn, cex
+          brain.kin = {}
+          for ob = 1, nobj do brain.kin[ob] = floats[k0 + ob] or 0 end
+        end
       end
     end
   end
@@ -262,6 +267,13 @@ local function export()
                   out[#out + 1] = string.format(
                     "order memory: %d directed transitions, walked %d times\n",
                     eg.n, math.floor(eg.walked + 0.5))
+                end
+                local kn = brain.kin and brain.kin[ob]
+                if kn and kn ~= 0 then
+                  out[#out + 1] = string.format(
+                    "kin: contour child of OBJECT %d%s\n",
+                    math.floor(math.abs(kn) + 0.5),
+                    kn < 0 and " (in the mirror)" or "")
                 end
                 local au = brain.auth and brain.auth[ob]
                 if au and au < 0.99 and #nodes > 0 then

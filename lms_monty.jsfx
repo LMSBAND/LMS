@@ -1697,6 +1697,7 @@ function mty_clear(ob) (
   mty_auth[ob] = 1;          // a fresh graph starts unashamed
   mty_cexn[ob] = 0;
   memset(mty_cex + ob * CEX_MAX * CEX_STR, 0, CEX_MAX * CEX_STR);
+  mty_kin[ob] = 0;
 );
 
 // Is this object on its own learned bars right now (one bar of slack
@@ -2330,6 +2331,17 @@ function mty_contour_close() local(i, m, pm2, net, rng, trn, ld, mn, mx,
     mty_ct_mir = (bs >= 0.70 && (mty_ct_ob < 0 || bs > mty_ct_sc + 0.15))
                  ? si : -1;
     mty_ct_mirsc = bs;
+
+    // FILE THE KINSHIP: if this phrase founded a discovery, and the
+    // glance names whose shape it wears, the child records its
+    // parent -- upright or mirrored -- permanently. The parent is
+    // never touched and never told.
+    mty_disc_ob >= 0 && mty_kin[mty_disc_ob] == 0 ? (
+      mty_ct_mir >= 0 && mty_ct_mir != mty_disc_ob
+        ? mty_kin[mty_disc_ob] = -(mty_ct_mir + 1)
+      : mty_ct_ob >= 0 && mty_ct_ob != mty_disc_ob
+        ? mty_kin[mty_disc_ob] = mty_ct_ob + 1;
+    );
   );
   ph_n = 0;
   ph_armed = -1;
@@ -2400,6 +2412,10 @@ function mty_silence(rate) local(i) (
   // note's interval would be measured against a different take) and
   // ends any discovery in progress: one utterance, one object
   mty_gapf > floor(srate / sai_hop) ? (
+    // the glance goes FIRST: the close needs to know which slot was
+    // being discovered, so the kinship can be filed before the
+    // discovery ends (idempotent -- the close consumes the buffer)
+    mty_contour_close();
     mty_last_onf = -1;
     mty_disc_ob = -1;
     mty_nov_run = 0;
@@ -2407,9 +2423,6 @@ function mty_silence(rate) local(i) (
     // predecessor, in any object's story
     i = 0;
     loop(MTY_NOBJ, mty_lastn[i] = -1; i += 1;);
-    // the phrase is over: one glance at its shape (idempotent --
-    // the close consumes the buffer)
-    mty_contour_close();
   );
   mty_verdict();
 );
@@ -2538,6 +2551,16 @@ mty_ctc  = mty_cex + MTY_NOBJ * CEX_MAX * CEX_STR;  // [ob] upright score
 mty_cti  = mty_ctc + MTY_NOBJ;        // [ob] mirrored score
 mty_ctal = mty_cti + MTY_NOBJ;        // [ob*8+k] exemplar still alive
 mty_ctfl = mty_ctal + MTY_NOBJ * CEX_MAX;  // [ob] toasted this phrase
+
+// ---- KINSHIP: the exceptions the others made, written down ----
+// (Bryan: "they make exceptions for the failures in their experts
+// without the expert knowing.") When discovery mints a slot because
+// the expert failed, and the glance recognizes whose shape the new
+// thing wears, that kinship becomes a FACT on the child: 0 = none,
+// +n = contour kin of object n, -n = kin of object n IN THE MIRROR.
+// The parent's graph is never touched and never told. The brain
+// export becomes a family tree instead of a roster.
+mty_kin = mty_ctfl + MTY_NOBJ;        // [ob]
 
 
 // One tick per SAI frame: claim if unclaimed, heartbeat, publish,
@@ -3799,11 +3822,19 @@ loop(MTY_NOBJ,
   gfx_x = 30; gfx_y = gmyr + 2;
   gfx_drawnumber(mty_n[gmr], 0);
 
-  // a self-discovered slot wears a mark until the user owns it
+  // a self-discovered slot wears a mark until the user owns it --
+  // and its lineage, if the glance filed one: <3 = contour kin of
+  // obj 3, ~3 = kin of obj 3 in the mirror
   mty_disc[gmr] > 0 && mty_n[gmr] > 0 ? (
     gfx_r = 0.80; gfx_g = 0.55; gfx_b = 0.95;
-    gfx_x = 56; gfx_y = gmyr + 2;
+    gfx_x = 50; gfx_y = gmyr + 2;
     gfx_drawstr("?");
+  );
+  mty_kin[gmr] != 0 && mty_n[gmr] > 0 ? (
+    gfx_r = 0.80; gfx_g = 0.55; gfx_b = 0.95;
+    gfx_x = 56; gfx_y = gmyr + 2;
+    gfx_drawstr(mty_kin[gmr] < 0 ? "~" : "<");
+    gfx_drawnumber(abs(mty_kin[gmr]), 0);
   );
 
   // LEARN: arm this slot (writes the slider, so it can also be
@@ -3964,9 +3995,10 @@ last_cap = mouse_cap;
 // or hold the weight at 0 for old brains.
 // v7 added home authority -- shyness is learned, so it saves.
 // v8 added the contour exemplars -- the glance is learned too.
-mser_v = 8;
+// v9 added kinship -- the family tree is a fact about the brain.
+mser_v = 9;
 file_var(0, mser_v);
-mser_v >= 3 && mser_v <= 8 ? (
+mser_v >= 3 && mser_v <= 9 ? (
   file_mem(0, mty_n, MTY_NOBJ);
   file_mem(0, mty_nodes, MTY_NOBJ * MTY_NMAX * MTY_STRIDE);
   mser_v >= 4 ? file_mem(0, mty_occ, MTY_NOBJ * 3);
@@ -3977,6 +4009,7 @@ mser_v >= 3 && mser_v <= 8 ? (
     file_mem(0, mty_cexn, MTY_NOBJ);
     file_mem(0, mty_cex, MTY_NOBJ * CEX_MAX * CEX_STR);
   );
+  mser_v >= 9 ? file_mem(0, mty_kin, MTY_NOBJ);
 ) : (mser_v == 1 || mser_v == 2) ? (
   mser_no = mser_v == 1 ? 8 : MTY_NOBJ;
   file_mem(0, mty_n, mser_no);
