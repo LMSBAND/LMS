@@ -16,7 +16,7 @@
 -- the brain as it stands this second -- no project save needed.
 
 local NOBJ_V1, NOBJ_V2 = 8, 9
-local NMAX, STRIDE = 96, 8
+local NMAX = 96
 local BG = 9                       -- 1-based slot index of the room
 
 -- ---- helpers ---------------------------------------------------------------
@@ -90,7 +90,8 @@ local function parse_brain(raw)
   end
   local ver = math.floor(floats[1] + 0.5)
   local nobj = ver == 1 and NOBJ_V1 or NOBJ_V2
-  if ver ~= 1 and ver ~= 2 then return nil, ver end
+  local stride = ver >= 3 and 9 or 8      -- v3 added z (log2 IOI seconds)
+  if ver < 1 or ver > 3 then return nil, ver end
   local brain = { ver = ver, slots = {} }
   local base = 1 + nobj
   for ob = 1, nobj do
@@ -98,13 +99,14 @@ local function parse_brain(raw)
     count = math.max(0, math.min(count, NMAX))
     local nodes = {}
     for i = 1, count do
-      local o = base + ((ob - 1) * NMAX + (i - 1)) * STRIDE
+      local o = base + ((ob - 1) * NMAX + (i - 1)) * stride
       nodes[i] = {
         m     = floats[o + 1],
         place = floats[o + 2],
         sal   = floats[o + 3],
         tim   = { floats[o + 4], floats[o + 5], floats[o + 6], floats[o + 7] },
         hits  = floats[o + 8],
+        z     = stride == 9 and floats[o + 9] or nil,
       }
     end
     brain.slots[ob] = nodes
@@ -112,12 +114,18 @@ local function parse_brain(raw)
   return brain
 end
 
+local function ioi_str(z)
+  -- z is log2 of the inter-onset interval in seconds; -100 = timeless
+  if not z or z < -50 then return "   -  " end
+  return string.format("%5.2fs", 2 ^ z)
+end
+
 local SLIDER_NAMES = {
   [11] = "path memory", [12] = "pitch weight", [13] = "tolerance",
   [14] = "silence decay", [16] = "lesion band lo Hz", [17] = "lesion band hi Hz",
   [18] = "lesion band type (0 dead / 1 efferent)", [19] = "OHC health",
   [20] = "IHC tau scale", [21] = "timbre source (0 raw / 1 ear)",
-  [22] = "auto background",
+  [22] = "auto background", [23] = "time weight (log-IOI axis)",
 }
 
 -- ---- report ----------------------------------------------------------------
@@ -146,16 +154,16 @@ local function slot_section(out, ob, nodes, ver)
   for i = 1, math.min(5, #by_hits) do
     local nd = by_hits[i]
     out[#out + 1] = string.format(
-      "  %-10s place %6.0f Hz  sal %5.2f  timbre % .2f % .2f % .2f % .2f  hits %d\n",
-      note_name(nd.m), hz(nd.place), nd.sal,
+      "  %-10s place %6.0f Hz  sal %5.2f  ioi %s  timbre % .2f % .2f % .2f % .2f  hits %d\n",
+      note_name(nd.m), hz(nd.place), nd.sal, ioi_str(nd.z),
       nd.tim[1], nd.tim[2], nd.tim[3], nd.tim[4], math.floor(nd.hits + 0.5))
   end
 
-  out[#out + 1] = "\nall nodes (pitch_semis, place_oct, salience, t2, t3, t4, t5, hits):\n```\n"
+  out[#out + 1] = "\nall nodes (pitch_semis, place_oct, salience, t2, t3, t4, t5, hits, z_log2_ioi):\n```\n"
   for _, nd in ipairs(nodes) do
-    out[#out + 1] = string.format("%.3f, %.3f, %.3f, %.3f, %.3f, %.3f, %.3f, %d\n",
+    out[#out + 1] = string.format("%.3f, %.3f, %.3f, %.3f, %.3f, %.3f, %.3f, %d, %s\n",
       nd.m, nd.place, nd.sal, nd.tim[1], nd.tim[2], nd.tim[3], nd.tim[4],
-      math.floor(nd.hits + 0.5))
+      math.floor(nd.hits + 0.5), nd.z and string.format("%.3f", nd.z) or "-")
   end
   out[#out + 1] = "```\n"
 end
@@ -191,7 +199,7 @@ local function export()
           out[#out + 1] = string.format("\n---\n\n# instance %d -- track: %s\n", found, trname)
 
           out[#out + 1] = "\nregime (the brain means nothing without it):\n```\n"
-          for si = 11, 22 do
+          for si = 11, 23 do
             if SLIDER_NAMES[si] then
               local v = reaper.TrackFX_GetParam(tr, fx, si - 1)
               out[#out + 1] = string.format("%-40s %g\n", SLIDER_NAMES[si], v)

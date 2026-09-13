@@ -248,6 +248,23 @@ slider21:0<0,1,1{Raw in (strong; bypasses lesions),Through ear (weak; lesion-hon
 // BG row is only needed for a deliberate room-tone pass.
 slider22:1<0,1,1{Off,On (quiet percepts feed BG)}>Auto background
 
+// ---- TIME: the z axis wakes up ----
+// audio_sm.py: "z = 0 (the frame is flat, for now)". This is the end
+// of for-now. NOT a clock: time enters the graph the same way pitch
+// did -- as a log axis where the invariance you want is a translation.
+// z = log2 of the inter-onset interval: how long since the last note
+// began, in octaves of seconds. Double the tempo and every interval
+// halves, which is a CONSTANT SHIFT along z -- and the displacement
+// recurrence is translation-invariant, so the 2x/3x results stay free
+// while RHYTHM (the ratios between successive intervals) becomes
+// shape. A fast run and a slow ballad on the same notes become
+// different objects, which is what ears already think. Every frame of
+// a held note carries its onset's z; the first onset out of silence
+// has no interval and stamps the timeless sentinel, which gates
+// nothing, ever. At weight 1 the match radius spans about +-20%
+// timing slack -- human, not quantized.
+slider23:0<0,1,0.05>Time weight (0 = timeless, rhythm invisible)
+
 // Audio passes through untouched. This is a MONITOR: the cochlea and the
 // image are a tap off the signal, and the thing you hear is the thing you
 // fed it, so the picture and your ears are looking at the same object.
@@ -347,7 +364,14 @@ MTY_BG     = 8;              // THE ROOM IS AN OBJECT (Bryan, 2026-09-13):
                              // verdict time and during learning.
 MTY_NMAX   = 96;             // nodes per graph; a riff is dozens, not
                              // thousands -- audio_sm graphs ran this size
-MTY_STRIDE = 8;              // m, place_oct, salience, t2..t5, hits
+MTY_STRIDE = 9;              // m, place_oct, salience, t2..t5, hits,
+                             // z (log2 IOI seconds; -100 = timeless)
+MTY_ZS     = 0.04;           // meters per octave of inter-onset time at
+                             // time weight 1: R = 8 mm then spans
+                             // +-0.2 octaves of interval, ~20% timing
+                             // slack -- a human's jitter, kept; a
+                             // different rhythm, rejected
+MTY_ZNONE  = -100;           // the timeless sentinel
 
 // Locations in the Python's own printed meters: 0.1 m per octave of lag
 // (so x is pitch, negated -- longer lag is lower pitch), and place mapped
@@ -1692,9 +1716,10 @@ function mty_percept() local(li, ch, w, sw, sc, f, h1, hv, k) (
 // Append with dedup, MTY_DEDUP in printed meters. A revisit inside the
 // radius refines the stored node by running average instead of minting a
 // twin -- so a held note converges instead of spending the whole graph.
-function mty_learn(ob) local(nb, i, n, dx, dy, best, bi, d2, h, k,
-                             gbest, gbi) (
+function mty_learn(ob) local(nb, i, n, dx, dy, dz, best, bi, d2, h, k,
+                             gbest, gbi, zw) (
   n = mty_n[ob];
+  zw = slider23 * MTY_ZS;
   best = MTY_DEDUP * MTY_DEDUP; bi = -1;
   gbest = 1000000; gbi = 0;      // global nearest, for the BG eviction
   i = 0;
@@ -1702,7 +1727,9 @@ function mty_learn(ob) local(nb, i, n, dx, dy, best, bi, d2, h, k,
     nb = mty_nodes + (ob * MTY_NMAX + i) * MTY_STRIDE;
     dx = -nb[0] * MTY_XPS - p_x;
     dy = nb[1] * MTY_YPO - p_y;
-    d2 = dx * dx + dy * dy;
+    dz = (zw > 0 && nb[8] != MTY_ZNONE && p_z != MTY_ZNONE)
+         ? (nb[8] - p_z) * zw : 0;
+    d2 = dx * dx + dy * dy + dz * dz;
     d2 < best ? (best = d2; bi = i;);
     d2 < gbest ? (gbest = d2; gbi = i;);
     i += 1;
@@ -1715,6 +1742,12 @@ function mty_learn(ob) local(nb, i, n, dx, dy, best, bi, d2, h, k,
     nb[2] = (nb[2] * h + p_sal) / (h + 1);
     k = 0;
     loop(4, nb[3 + k] = (nb[3 + k] * h + p_tim[k]) / (h + 1); k += 1;);
+    // z refines like the rest -- and a timeless node that gets
+    // revisited with rhythm upgrades to timed rather than averaging
+    // against a sentinel
+    p_z != MTY_ZNONE ? (
+      nb[8] = nb[8] == MTY_ZNONE ? p_z : (nb[8] * h + p_z) / (h + 1);
+    );
     nb[7] = h + 1;
   ) : (
     n < MTY_NMAX ? (
@@ -1751,6 +1784,7 @@ function mty_learn(ob) local(nb, i, n, dx, dy, best, bi, d2, h, k,
     k = 0;
     loop(4, nb[3 + k] = p_tim[k]; k += 1;);
     nb[7] = 1;
+    nb[8] = p_z;
   );
 );
 
@@ -1812,7 +1846,12 @@ function mty_start_match() local(gap) (
   mw_seed = !lp_valid || gap;                      // the path
   mw_dx = p_x - lp_x;
   mw_dy = p_y - lp_y;
-  lp_x = p_x; lp_y = p_y; lp_valid = 1; mty_gapf = 0;
+  // z displacement is the log-RATIO of successive intervals -- rhythm
+  // shape with tempo already cancelled. Undefined if either end is
+  // timeless; the walker then skips the z term for this frame.
+  mw_dzok = p_z != MTY_ZNONE && lp_z != MTY_ZNONE;
+  mw_dz = mw_dzok ? p_z - lp_z : 0;
+  lp_x = p_x; lp_y = p_y; lp_z = p_z; lp_valid = 1; mty_gapf = 0;
   mw_ob = 0; mw_ni = 0; mw_active = 1;
 );
 
@@ -1838,9 +1877,11 @@ function mty_verdict() local(ob, e) (
   mty_bgwin = mty_bgE > 0.30 && mty_bgE >= 0.85 * mty_bestE;
 );
 
-function mty_match_step(kmax) local(k, n, i, nb, fs, pred, tx, ty, j, jb,
-                                    dx, dy, r2, ev, ob) (
+function mty_match_step(kmax) local(k, n, i, nb, fs, pred, tx, ty, tz,
+                                    tzok, j, jb, dx, dy, dz, r2, ev, ob,
+                                    zw) (
   r2 = MTY_R * slider13; r2 *= r2;
+  zw = slider23 * MTY_ZS;
   k = 0;
   while(k < kmax && mw_active ? (
     ob = mw_ob;
@@ -1866,6 +1907,8 @@ function mty_match_step(kmax) local(k, n, i, nb, fs, pred, tx, ty, j, jb,
         // of that address is the path being continued
         tx = -nb[0] * MTY_XPS - mw_dx;
         ty = nb[1] * MTY_YPO - mw_dy;
+        tzok = zw > 0 && mw_dzok && nb[8] != MTY_ZNONE;
+        tz = tzok ? nb[8] - mw_dz : 0;
         pred = 0;
         j = 0;
         loop(n,
@@ -1873,7 +1916,8 @@ function mty_match_step(kmax) local(k, n, i, nb, fs, pred, tx, ty, j, jb,
             jb = mty_nodes + (ob * MTY_NMAX + j) * MTY_STRIDE;
             dx = -jb[0] * MTY_XPS - tx;
             dy = jb[1] * MTY_YPO - ty;
-            dx * dx + dy * dy < r2 ? pred = mty_evp[j];
+            dz = (tzok && jb[8] != MTY_ZNONE) ? (jb[8] - tz) * zw : 0;
+            dx * dx + dy * dy + dz * dz < r2 ? pred = mty_evp[j];
           );
           j += 1;
         );
@@ -1895,6 +1939,9 @@ function mty_silence() local(i) (
   i = 0;
   loop(MTY_NOBJ, mty_E[i] *= slider14; i += 1;);
   mty_gapf += 1;
+  // silence past the path gap also breaks the onset chain: the next
+  // note's interval would be measured against a different take
+  mty_gapf > floor(srate / sai_hop) ? mty_last_onf = -1;
   mty_verdict();
 );
 
@@ -1917,6 +1964,13 @@ rg_w  = les_mask + MAX_CH;    // [5] radians per sample, 0 = untuned
 rg_ph = rg_w + 5;             // [5] phase
 rg_cr = rg_ph + 5;            // [5] leaky in-phase
 rg_ci = rg_cr + 5;            // [5] leaky quadrature
+ser_scr = rg_ci + 5;          // stride-8 landing pad for old serialize
+                              // chunks (9 * 96 * 8 worst case)
+MTY_HISTN = 2048;             // the flinch strip: ~24 s of verdict at
+mty_hist = ser_scr + 9 * 96 * 8;   // the default hop. Per frame:
+                              // [E, beat, playing, best] -- the
+                              // residual with a timestamp, drawable
+                              // against the bar lines
 
 // ---- LESIONS, APPLIED ----
 // Runs after design() rebuilds pristine coefficients, before car_reset
@@ -2182,6 +2236,20 @@ slider1 < 0.5 ? (
 
       mty_percept();
       p_ok ? (
+        // THE ONSET CLOCK. sai_hold resets to 0 the frame the pitch
+        // moves a quarter tone, so hold==0 IS note onset. z = log2 of
+        // the interval since the previous onset -- every frame of a
+        // held note carries its onset's z. Rests shorter than the
+        // 1-second path gap are rhythm and count inside the interval;
+        // longer silence orphans the next onset (timeless sentinel).
+        sai_hold == 0 ? (
+          mty_curz = mty_last_onf >= 0
+            ? log((mty_frames - mty_last_onf) * sai_hop / srate) / log(2)
+            : MTY_ZNONE;
+          mty_last_onf = mty_frames;
+        );
+        p_z = mty_curz;
+
         mty_trail[(mty_ti % MTY_TRAILN) * 3]     = p_m;
         mty_trail[(mty_ti % MTY_TRAILN) * 3 + 1] = p_place;
         mty_trail[(mty_ti % MTY_TRAILN) * 3 + 2] = mty_frames;
@@ -2215,6 +2283,16 @@ slider1 < 0.5 ? (
         );
         mty_start_match();
       ) : mty_silence();
+
+      // the flinch log: one verdict snapshot per frame, stamped with
+      // the transport's beat. The evidence is last completed walk's
+      // (a frame of lag at most) -- the strip cares about dips over
+      // beats, not sample accuracy.
+      mty_hist[(mty_hi % MTY_HISTN) * 4]     = mty_bgwin ? 0 : mty_bestE;
+      mty_hist[(mty_hi % MTY_HISTN) * 4 + 1] = beat_position;
+      mty_hist[(mty_hi % MTY_HISTN) * 4 + 2] = play_state & 1;
+      mty_hist[(mty_hi % MTY_HISTN) * 4 + 3] = mty_best;
+      mty_hi += 1;
     );
   );
 
@@ -2430,7 +2508,7 @@ ghas ? (
   ui_fill(0, gy0, gfx_w, gmyy - gy0, 0.05, 0.05, 0.07);
   ggx = 34; ggy = gy0 + 8;
   ggw = gfx_w - ggx - 12;
-  ggh = gmyy - gy0 - 34;
+  ggh = gmyy - gy0 - 96;      // 60 px below belong to the flinch strip
 
   // axes: C1..C8 in semitones across (the note log's own range), the
   // pole ladder's octaves of CF up, high frequencies at the top like
@@ -2526,6 +2604,50 @@ ghas ? (
     gfx_x = ggx + 20; gfx_y = ggy + 20;
     gfx_drawstr("no graphs yet -- arm LEARN on a slot below and play the object");
   );
+
+  // ---- the flinch strip ----
+  // The last ~24 s of verdict drawn against the transport's bars: the
+  // residual with a timestamp. Drop a wrong note into a learned spot
+  // and the object flinches HERE, at the bar line where the world
+  // lied, and forgives at the next -- next to the waveform, where a
+  // figure belongs.
+  gty = ggy + ggh + 8;
+  gth = gmyy - gty - 10;
+  ui_fill(ggx, gty, ggw, gth, 0.04, 0.04, 0.06);
+  gfx_r = 0.30; gfx_g = 0.32; gfx_b = 0.36; gfx_a = 1;
+  gfx_rect(ggx, gty + gth - floor(gth * 0.3), ggw, 1);   // the 30% floor
+  gstep = MTY_HISTN / ggw;
+  gpb = -999999;
+  gi = 0;
+  loop(ggw,
+    ghk = mty_hi - floor((ggw - gi) * gstep);
+    ghk >= 0 && ghk > mty_hi - MTY_HISTN ? (
+      ghn = (ghk % MTY_HISTN) * 4;
+      gv = mty_hist[ghn];
+      // a bar line whenever this pixel's beat crosses a measure while
+      // the transport was rolling
+      mty_hist[ghn + 2] > 0 ? (
+        gbar = floor(mty_hist[ghn + 1] / max(ts_num, 1));
+        gpb != -999999 && gbar != gpb ? (
+          gfx_r = 0.22; gfx_g = 0.24; gfx_b = 0.30; gfx_a = 1;
+          gfx_rect(ggx + gi, gty, 1, gth);
+        );
+        gpb = gbar;
+      );
+      gv > 0 ? (
+        gh2 = max(1, floor(gv * gth));
+        mty_hist[ghn + 3] >= 0 && gv > 0.30
+          ? mty_col(mty_hist[ghn + 3], 0.9)
+          : (gfx_r = 0.40; gfx_g = 0.43; gfx_b = 0.48; gfx_a = 0.8;);
+        gfx_rect(ggx + gi, gty + gth - gh2, 1, gh2);
+      );
+    );
+    gi += 1;
+  );
+  gfx_a = 1;
+  gfx_r = 0.42; gfx_g = 0.45; gfx_b = 0.50;
+  gfx_x = ggx + 4; gfx_y = gty + 2;
+  gfx_drawstr("verdict vs transport, last ~24 s -- dips are surprise");
 );
 
 // ---- header ----
@@ -2786,20 +2908,30 @@ last_cap = mouse_cap;
 // with the transport; the graphs are what was LEARNED, in semitones and
 // octaves, so a session saved at one rate or channel density reloads
 // true at another. Rides project save and preset save both.
-// v2 added the background as slot 9; a v1 chunk (8 slots, same node
-// layout) still loads, with an empty room.
-mser_v = 2;
+// v3 grew the node stride to 9 (z: log2 inter-onset interval). v1 (8
+// slots) and v2 (9 slots) chunks land in a stride-8 scratch and are
+// re-strided in, timeless.
+mser_v = 3;
 file_var(0, mser_v);
-mser_v == 1 || mser_v == 2 ? (
+mser_v == 3 ? (
+  file_mem(0, mty_n, MTY_NOBJ);
+  file_mem(0, mty_nodes, MTY_NOBJ * MTY_NMAX * MTY_STRIDE);
+) : (mser_v == 1 || mser_v == 2) ? (
   mser_no = mser_v == 1 ? 8 : MTY_NOBJ;
   file_mem(0, mty_n, mser_no);
-  file_mem(0, mty_nodes, mser_no * MTY_NMAX * MTY_STRIDE);
-  mser_v == 1 ? mty_n[MTY_BG] = 0;
-  // clamp counts on the way in -- a corrupt chunk must not become an
-  // out-of-bounds walk on the audio thread
+  file_mem(0, ser_scr, mser_no * MTY_NMAX * 8);
   mser_i = 0;
-  loop(MTY_NOBJ,
-    mty_n[mser_i] = min(max(floor(mty_n[mser_i]), 0), MTY_NMAX);
+  loop(mser_no * MTY_NMAX,
+    memcpy(mty_nodes + mser_i * MTY_STRIDE, ser_scr + mser_i * 8, 8);
+    mty_nodes[mser_i * MTY_STRIDE + 8] = MTY_ZNONE;
     mser_i += 1;
   );
+  mser_v == 1 ? mty_n[MTY_BG] = 0;
+);
+// clamp counts on the way in -- a corrupt chunk must not become an
+// out-of-bounds walk on the audio thread
+mser_i = 0;
+loop(MTY_NOBJ,
+  mty_n[mser_i] = min(max(floor(mty_n[mser_i]), 0), MTY_NMAX);
+  mser_i += 1;
 );
