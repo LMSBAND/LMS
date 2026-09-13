@@ -2,6 +2,7 @@ desc:MONTY - auditory objects, learned and recognized, always on
 //tags: analysis cochlea carfac sai recognition learning psychoacoustics
 //author: LMS / Smart Guys 2.0
 //license: Apache-2.0 (ports google/carfac, (c) Richard F. Lyon)
+options:gmem=DrumBanger
 
 // ============================================================================
 //  MONTY, UN-EPISODED: AN EAR THAT LEARNS OBJECTS AND NEVER HANGS UP
@@ -2181,6 +2182,141 @@ mty_lastn = mty_edge + MTY_NOBJ * MTY_NMAX * MTY_NMAX;  // [ob] the node
                                       // the last proven note landed on;
                                       // -1 = no predecessor
 
+// ---- THE FEDERATION (G_MONTY_BUS, registered in lms_core) ----
+// The MontySAI consensus, across plugin instances instead of across
+// bands-in-one-Monty. Each instance claims a slot on the blackboard,
+// heartbeats it, and publishes its verdict plus per-object raw
+// evidence and known flags. Everyone reads everyone and applies the
+// rules the federation earned the hard way:
+//   MATCH    >= 2 instances name the SAME slot-object, nobody
+//            confident names a different one, and no veto stands
+//   BLOCKED  confident disagreement -- two witnesses naming
+//            different suspects is not a conviction
+//   VETO     the competent witness: an instance that KNOWS the
+//            candidate (taught it) yet sees under VETO_FRAC of the
+//            supporters' evidence for it. It was listening, it knows
+//            the tower, and the scene does not contain it. Silence
+//            from a sense that never learned the object abstains --
+//            no data is different from data of no.
+// CONTRACT, worth repeating from the registry: slot index IS the
+// object's name across instances. The eye+hand lesson rides along:
+// this veto has authority only because the vetoing instance is
+// competent for the question -- it is gated on KNOWING the object,
+// which is exactly what the pose-blind eye didn't have.
+G_MONTY_BUS  = 200000;
+FED_NSLOT    = 8;
+FED_SIZE     = 64;
+FED_VETOFRAC = 0.25;
+fed_last  = mty_lastn + MTY_NOBJ;     // [slot] last-seen heartbeat
+fed_stamp = fed_last + FED_NSLOT;     // [slot] my frame when it moved
+
+// One tick per SAI frame: claim if unclaimed, heartbeat, publish,
+// then read the field and rule. Everything through gmem; nothing
+// here touches another instance's slot.
+function fed_tick() local(sb, s, hb, alive, votes, best, bi, e, i,
+                          supn, supsum, vsl, ob, myv) (
+  // claim: first slot whose heartbeat has not moved for ~2 s of my
+  // frames (or is virgin zero). Instances init at different moments,
+  // so the race window is a frame, and a collision heals when the
+  // loser sees a heartbeat it did not write.
+  fed_slot < 1 ? (
+    s = 0;
+    while(s < FED_NSLOT && fed_slot < 1 ? (
+      hb = gmem[G_MONTY_BUS + s * FED_SIZE];
+      hb != fed_last[s] ? (fed_last[s] = hb; fed_stamp[s] = mty_frames;)
+      : mty_frames - fed_stamp[s] > 2 * srate / sai_hop || hb == 0 ? (
+        fed_slot = s + 1;
+        gmem[G_MONTY_BUS + s * FED_SIZE] = 1;
+        fed_hb = 1;
+      );
+      s += 1; 1;
+    ) : 0);
+  );
+
+  fed_slot >= 1 ? (
+    // publish
+    sb = G_MONTY_BUS + (fed_slot - 1) * FED_SIZE;
+    fed_hb += 1;
+    gmem[sb] = fed_hb;
+    gmem[sb + 2] = mty_best;
+    gmem[sb + 3] = mty_bestE;
+    gmem[sb + 4] = mty_secE;
+    gmem[sb + 5] = mty_bgwin;
+    gmem[sb + 24] = mty_sec;
+    i = 0;
+    loop(MTY_NOBJ,
+      gmem[sb + 6 + i]  = mty_n[i] > 0 ? mty_E[i] * (1 - slider11) : 0;
+      gmem[sb + 15 + i] = mty_n[i] > 0;
+      i += 1;
+    );
+
+    // read the field
+    fed_alive = 0; fed_state = 0; fed_obj = -1; fed_n = 0; fed_veto = -1;
+    votes = 0;
+    s = 0;
+    loop(FED_NSLOT,
+      sb = G_MONTY_BUS + s * FED_SIZE;
+      hb = gmem[sb];
+      hb != fed_last[s] ? (fed_last[s] = hb; fed_stamp[s] = mty_frames;);
+      alive = hb > 0 && mty_frames - fed_stamp[s] < 1.5 * srate / sai_hop;
+      alive ? fed_alive += 1;
+      s += 1;
+    );
+
+    // rule, in two passes over so small a field the cost is nothing:
+    // find the strongest claim, count its supporters and dissenters,
+    // then look for a competent veto against it
+    fed_alive >= 2 ? (
+      best = -1; bi = -1; e = 0;
+      s = 0;
+      loop(FED_NSLOT,
+        sb = G_MONTY_BUS + s * FED_SIZE;
+        (gmem[sb] > 0 && mty_frames - fed_stamp[s] < 1.5 * srate / sai_hop
+         && gmem[sb + 2] >= 0 && gmem[sb + 3] > 0.30
+         && gmem[sb + 5] < 0.5 && gmem[sb + 3] > e) ? (
+          e = gmem[sb + 3]; best = gmem[sb + 2];
+        );
+        s += 1;
+      );
+      best >= 0 ? (
+        supn = 0; supsum = 0; fed_dis = 0;
+        s = 0;
+        loop(FED_NSLOT,
+          sb = G_MONTY_BUS + s * FED_SIZE;
+          (gmem[sb] > 0
+           && mty_frames - fed_stamp[s] < 1.5 * srate / sai_hop
+           && gmem[sb + 2] >= 0 && gmem[sb + 3] > 0.30
+           && gmem[sb + 5] < 0.5) ? (
+            gmem[sb + 2] == best
+              ? (supn += 1; supsum += gmem[sb + 6 + best];)
+              : fed_dis += 1;
+          );
+          s += 1;
+        );
+        // the competent witness
+        fed_veto = -1;
+        supn > 0 ? (
+          s = 0;
+          loop(FED_NSLOT,
+            sb = G_MONTY_BUS + s * FED_SIZE;
+            (gmem[sb] > 0
+             && mty_frames - fed_stamp[s] < 1.5 * srate / sai_hop
+             && gmem[sb + 2] != best              // not a supporter
+             && gmem[sb + 15 + best] > 0.5        // KNOWS the object
+             && gmem[sb + 6 + best] <
+                FED_VETOFRAC * supsum / supn) ? fed_veto = s + 1;
+            s += 1;
+          );
+        );
+        fed_obj = best; fed_n = supn;
+        fed_state = fed_dis > 0 ? 2
+                  : fed_veto > 0 ? 4
+                  : supn >= 2 ? 1 : 3;
+      );
+    );
+  );
+);
+
 // ---- LESIONS, APPLIED ----
 // Runs after design() rebuilds pristine coefficients, before car_reset
 // reseeds state from them -- the same order the Python enforces (scale
@@ -2569,6 +2705,9 @@ slider1 < 0.5 ? (
           mty_torn_run = 0;
         );
       );
+
+      // the federation: publish, read, rule -- once per frame
+      fed_tick();
     );
   );
 
@@ -3087,6 +3226,30 @@ mty_disc_ob >= 0 ? (
   gfx_r = 0.80; gfx_g = 0.55; gfx_b = 0.95;
   gfx_drawstr("    DISCOVERING -> slot ");
   gfx_drawnumber(mty_disc_ob + 1, 0);
+);
+
+// the federation's ruling, only when there is a federation to rule
+fed_alive >= 2 ? (
+  fed_state == 1 ? (
+    gfx_r = 0.35; gfx_g = 0.95; gfx_b = 0.55;
+    gfx_drawstr("    FED: ");
+    gfx_drawnumber(fed_n, 0);
+    gfx_drawstr(" ears agree on obj ");
+    gfx_drawnumber(fed_obj + 1, 0);
+  ) : fed_state == 2 ? (
+    gfx_r = 1.0; gfx_g = 0.72; gfx_b = 0.30;
+    gfx_drawstr("    FED: BLOCKED -- confident disagreement, no verdict");
+  ) : fed_state == 4 ? (
+    gfx_r = 0.95; gfx_g = 0.35; gfx_b = 0.30;
+    gfx_drawstr("    FED: VETO by ear ");
+    gfx_drawnumber(fed_veto, 0);
+    gfx_drawstr(" -- it knows obj ");
+    gfx_drawnumber(fed_obj + 1, 0);
+    gfx_drawstr(" and does not hear it");
+  ) : fed_state == 3 ? (
+    gfx_r = 0.50; gfx_g = 0.54; gfx_b = 0.58;
+    gfx_drawstr("    FED: 1 opinion, not an identification");
+  );
 );
 mty_dropped > 0 ? (
   gfx_r = 0.55; gfx_g = 0.40; gfx_b = 0.30;
