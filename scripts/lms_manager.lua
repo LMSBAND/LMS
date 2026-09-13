@@ -83,14 +83,19 @@ local TYPE_REGISTRY = {
   [32] = {name = "Piece of Shit",     cat = "amp",    sliders = 4,  jsfx = "lms_piece_of_shit.jsfx"},
   [33] = {name = "Nuug420",           cat = "synth",  sliders = 52, jsfx = "lms_nuug420.jsfx"},
   [36] = {name = "Black In Bluhm",   cat = "reverb", sliders = 24, jsfx = "lms_room.jsfx"},
-  [37] = {name = "BIOMOOG",           cat = "synth",  sliders = 52, jsfx = "lms_biomoog.jsfx"},
-  [38] = {name = "BIOMOOG Poly",      cat = "synth",  sliders = 45, jsfx = "lms_biomoog_poly.jsfx"},
+  [37] = {name = "BIONUUG",           cat = "synth",  sliders = 52, jsfx = "lms_biomoog.jsfx"},
+  [38] = {name = "BIONUUG Poly",      cat = "synth",  sliders = 58, jsfx = "lms_biomoog_poly.jsfx"},
 
   -- CARFAC is a tap, not a processor: it reads the track, draws a
   -- cochleagram and passes the audio through untouched. Its own category
   -- because it belongs in neither the tone nor the dynamics group, and a
   -- cat that is not in CAT_ORDER_SETUP would keep it out of Track Setup.
   [39] = {name = "CARFAC",            cat = "analysis", sliders = 11, jsfx = "lms_carfac.jsfx"},
+
+  -- MONTY is the same kind of tap as CARFAC, one floor up: the SAI with a
+  -- recognizer on it that learns auditory objects and holds a standing
+  -- opinion instead of terminating.
+  [40] = {name = "MONTY",             cat = "analysis", sliders = 15, jsfx = "lms_monty.jsfx"},
 
   -- Satellites, keyed by name rather than number because they have no type id
   -- of their own. Without an entry here a plugin still scans and still appears,
@@ -142,9 +147,15 @@ local DISPLAY_TO_TYPE = {
   ["faker"]                = 23,
   ["lil stinker"]          = 29,
   ["nuug420"]              = 33,
-  ["biomoog poly"]         = 38,   -- desc is "BIOMOOG POLY"; longest-first is what keeps this off 37
+  -- desc is "BIONUUG POLY"; longest-first is what keeps this off 37. The
+  -- BIOMOOG keys stay for any instance placed before the rename -- Reaper
+  -- remembers the FX name it was added under.
+  ["bionuug poly"]         = 38,
+  ["bionuug"]              = 37,
+  ["biomoog poly"]         = 38,
   ["biomoog"]              = 37,
   ["carfac"]               = 39,   -- desc is "CARFAC CAR - cochlear cascade (Lyon)..."
+  ["monty"]                = 40,   -- desc is "MONTY - auditory objects, learned..."
   ["nuug 420"]             = 33,
   ["harmony map"]          = 30,
   ["drone voice"]          = 34,
@@ -201,6 +212,7 @@ local JSFX_TO_TYPE = {
   ["lms_biomoog_poly"]         = 38,
   ["lms_biomoog"]              = 37,
   ["lms_carfac"]               = 39,
+  ["lms_monty"]                = 40,
   ["lms_drone_voice"]          = 34,
   ["lms drone voice"]          = 34,
   ["lms_drumbanger"]           = "drumbanger",
@@ -1005,8 +1017,8 @@ local FX_ORDER = {
   ["drumbanger"] = 20,
   [29]  = 21,   -- Lil Stinker
   [33]  = 22,   -- Nuug420
-  [37]  = 23,   -- BIOMOOG
-  [38]  = 24,   -- BIOMOOG Poly
+  [37]  = 23,   -- BIONUUG
+  [38]  = 24,   -- BIONUUG Poly
 
   [21]  = 30,   -- Smart Gate -- on the raw input, before any gain stage
   [20]  = 40,   -- Drum Trigger -- wants the untouched transient
@@ -1046,6 +1058,7 @@ local FX_ORDER = {
   ["bloody_glue"] = 210,
   ["room_send"]   = 220,
   [39]            = 230,   -- CARFAC -- an analyser measures what the master hears, so it goes last
+  [40]            = 231,   -- MONTY -- listens where CARFAC looks, same rule
 }
 
 -- Anything we do not recognise -- a third-party EQ, compressor or saturator --
@@ -4693,11 +4706,17 @@ local function draw_harmony(ctx)
     if inst.type_id == 34 then
       drone_count = drone_count + 1
 
-      local ds_key = inst.track_idx
+      -- Same key update_drones() writes under. This read was still on
+      -- inst.track_idx after that moved to GUID:fx_idx, so ds was nil for
+      -- every voice and the whole row was skipped -- a Drones: header with
+      -- nothing under it, and no "no drones" line either, because the count
+      -- above had already been incremented.
+      if not r.ValidatePtr(inst.track, "MediaTrack*") then goto drone_next end
+      local ds_key = r.GetTrackGUID(inst.track) .. ":" .. tostring(inst.fx_idx)
       local ds = drone_states[ds_key]
       if not ds then goto drone_next end
 
-      r.ImGui_PushID(ctx, "drone_" .. inst.track_idx)
+      r.ImGui_PushID(ctx, "drone_" .. ds_key)
 
       -- Track name
       r.ImGui_Text(ctx, inst.track_name .. ":")
@@ -4792,6 +4811,10 @@ local function draw_harmony(ctx)
   local synth_options = {
     {name = "Lil Stinker", jsfx = "lms_lil_stinker.jsfx", color = {180, 100, 220}},
     {name = "Nuug420",     jsfx = "lms_nuug420.jsfx",     color = {100, 200, 130}},
+    -- Poly first: Drone Voice sends chords, and the mono unit only has the
+    -- one voice to give them. The mono one is here for the Bass role.
+    {name = "BIONUUG Poly",jsfx = "lms_biomoog_poly.jsfx",color = {220, 140, 90}},
+    {name = "BIONUUG",     jsfx = "lms_biomoog.jsfx",     color = {200, 110, 70}},
   }
 
   local midi_sources = {}
@@ -5629,7 +5652,7 @@ local function room_place_sends(bus)
   -- function exists.
   --
   -- Identified by fx_ident BASENAME rather than by the type registry. The
-  -- registry has no entry for DrumBanger and none for either BIOMOOG, and a
+  -- registry has no entry for DrumBanger and none for either BIONUUG, and a
   -- filename is what the plugin actually is.
   --
   -- A track with no items and no instrument is skipped. That is an empty track,

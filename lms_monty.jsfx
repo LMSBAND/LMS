@@ -1,0 +1,2393 @@
+desc:MONTY - auditory objects, learned and recognized, always on
+//tags: analysis cochlea carfac sai recognition learning psychoacoustics
+//author: LMS / Smart Guys 2.0
+//license: Apache-2.0 (ports google/carfac, (c) Richard F. Lyon)
+
+// ============================================================================
+//  MONTY, UN-EPISODED: AN EAR THAT LEARNS OBJECTS AND NEVER HANGS UP
+// ============================================================================
+//  @cite thousandbrains-monty -- feature-at-location graphs, evidence matching
+//  This file is MontySAI's audio band (audiomonty/audio_sm.py) brought home
+//  to the suite, with one deliberate inversion. Monty is EPISODIC: it
+//  accumulates evidence until a terminal condition fires, announces a match,
+//  and dies. That is right for an experiment and wrong for an instrument.
+//  Here the terminal condition is deleted and replaced with a LEAK: evidence
+//  carries forward at PATH MEMORY per frame and decays through silence, so
+//  the readout is a standing opinion that strengthens while the sound keeps
+//  behaving like the object and drains when it stops. No verdict is ever
+//  final because no episode ever ends. That is the whole redesign; the
+//  percept and the matching rule are ports, not inventions:
+//
+//  THE PERCEPT (audio_sm.py, line for line where it could be). Each SAI
+//  frame with a salient ridge becomes one feature-at-location:
+//    location  x = octaves of lag (pitch), y = octaves of place (centroid
+//                  of the ridge's column on the membrane) -- printed at
+//                  the same magnification the Python chose (0.1 m/octave
+//                  of lag) so the same constants stay sensible
+//    features  pitch in semitones (log, so a flat tolerance is the same
+//              cents everywhere -- the 2026-09-10 lesson), place centroid,
+//              salience, and TIMBRE THROUGH THE EAR: the mean NAP over the
+//              hop, sampled at the membrane places of harmonics 2..5, as
+//              log ratios to the fundamental's place. Four numbers, level-
+//              free by construction, and they pass through the cochlea
+//              rather than around it.
+//  Frames with no salient ridge produce NO percept -- the honest no-report
+//  the whole MontySAI project was built on. Silence never testifies.
+//
+//  THE MATCH (the evidence LM, flattened to this frame's geometry). Monty's
+//  hypothesis space is (object, location, rotation). The auditory frame has
+//  fixed axes -- lag is lag, place is place -- so rotation is the identity
+//  and a hypothesis is just WHICH STORED NODE the sound is at now. Per
+//  object, per node: new evidence = PATH MEMORY x the best old evidence at
+//  any node one displacement back, plus how well this node's features match
+//  the percept. That recurrence IS displacement matching: a melody walks
+//  the graph and compounds; a wrong object's nodes get feature crumbs that
+//  the leak eats. Transposition is a pure x-translation here, so with PITCH
+//  WEIGHT at zero the recognizer is transposition-invariant by geometry,
+//  not by augmentation.
+//
+//  LEARNING is a button, not a phase. Arm a slot, play the object, disarm.
+//  Percepts append to that slot's graph with the same ~few-mm dedup the
+//  Python earned the hard way (a vibrato is a cluster, not a point; the
+//  magnification exists so the dedup cannot swallow it). Graphs persist in
+//  the project via @serialize, in rate- and density-independent units
+//  (semitones and octaves), so a session saved at 83 channels reloads
+//  honestly at 42.
+//
+//  WHAT THIS DOES NOT CLAIM. One band, no federation: the consensus/veto
+//  machinery stays in MontySAI where there are senses to disagree. The
+//  closest thing here is the TORN readout -- two objects near-tied is
+//  reported as disagreement, not resolved by argmax bravado. And the
+//  matcher's amortisation (a few nodes per sample, like the SAI's own
+//  channel walk) changes WHEN the work happens, never WHAT it computes.
+//
+//  BELOW: the SAI essay and engine, verbatim from lms_sai.jsfx.
+// ============================================================================
+//  THE END OF THE ROAD: THE STABILIZED AUDITORY IMAGE
+// ============================================================================
+//  @cite google-carfac -- EEL2 port of SAIBase::StabilizeSegment (cpp/sai.cc)
+//  @cite lyon-2017 -- the stabilized auditory image, ch. 18
+//  @cite patterson-1995 -- strobed temporal integration, the idea being used
+//
+//  lms_carfac.jsfx ends with the line "WHAT IS NOT: the SAI." This is that.
+//
+//  WHAT AN SAI IS, IN ONE PARAGRAPH. The cochleagram in lms_carfac plots
+//  place against WALL TIME, so a steady vowel scrolls past as a moving
+//  smear and you cannot see its period at all -- the period is a texture
+//  in the scroll, not a feature you can point at. The SAI throws wall time
+//  away. It plots place against LAG, by finding a trigger point in each
+//  channel and stacking the waveform that FOLLOWS that trigger on top of
+//  every previous stack. Anything periodic lands in the same lag column
+//  every time and adds up. Anything not periodic lands somewhere different
+//  each time and averages away. The picture stops moving -- hence
+//  "stabilized" -- and a pitched sound shows a vertical ridge standing at
+//  lag = 1/f0. That ridge IS the percept of pitch. No FFT, no
+//  autocorrelation matrix, no window choice: a trigger and a stack.
+//
+//  WHY THE TRIGGER IS THE WHOLE TRICK. A plain running autocorrelation
+//  would also put energy at the period, but it smears every lag against
+//  every other and it costs O(width) multiplies per sample per channel.
+//  Strobed temporal integration -- Patterson's idea, Lyon's implementation
+//  -- picks ONE point per window, the local peak, and copies rather than
+//  multiplies. That is why this is affordable at all, and it is also why
+//  it is a better model: a nerve fibre does not compute an inner product,
+//  it fires when the membrane goes up.
+//
+//  THE PORT IS OF cpp/sai.cc, NOT THE PYTHON. The Python reference has no
+//  SAI; the C++ tree does, and the algorithm below is StabilizeSegment
+//  line for line -- the sine trigger taper, the peak search inside a 50%
+//  overlapped window, the trigger-strength blend
+//  alpha = (0.025 + peak) / (0.5 + peak), and the fallback when a window
+//  holds no positive sample at all. The one deliberate departure is
+//  scheduling, described under AMORTISATION below, and it changes WHEN the
+//  work happens, never WHAT it computes.
+//
+//  LAG ZERO IS AT THE LEFT. future_lags is fixed at sai_width - 1, which
+//  is what the reference's own pitchogram pipeline uses. Work it through
+//  cpp/sai.cc and the trigger lands at column sai_width - future_lags - 1,
+//  so future_lags = sai_width - 1 puts it at column 0 and the whole frame
+//  is the future of the trigger. Lag then reads left to right as a plain
+//  positive delay, which is the orientation every SAI figure in the
+//  literature is drawn in and the only one where "the ridge is at 1/f0"
+//  is true as written.
+//
+//  AMORTISATION, AND WHY THE RING IS ONE HOP LONGER THAN IT NEEDS TO BE.
+//  A frame costs n_ch * triggers * sai_width blend steps -- about 366000
+//  at the defaults. Doing that in the one @sample call that happens to
+//  land on a frame boundary is a spike REAPER has to absorb inside one
+//  block, and at small block sizes it cannot. So the channels are walked a
+//  few per sample across the whole hop instead, which flattens the cost to
+//  something near constant.
+//
+//  That only stays HONEST because the ring is oversized. A channel
+//  stabilized 500 samples after the frame boundary must see exactly the
+//  buffer the boundary saw, or every channel would be reading a slightly
+//  different slice of time and the image would shear diagonally. So the
+//  ring carries buffer_width + hop samples, the read origin is latched
+//  once at the boundary, and the writer cannot catch the reader inside one
+//  hop. The result is bit-identical to the block-at-once reference; only
+//  the schedule differs.
+//
+//  WHAT IS HERE:   the cascade, the two-cap hair cell and the AGC, exactly
+//                  as lms_carfac.jsfx has them, then the SAI on top: ring,
+//                  trigger search, blend, a log or linear lag axis, the
+//                  lag marginal summed over place, and a pitch readout
+//                  taken off the marginal's peak.
+//  WHAT IS NOT:    the pitchogram. That is this image collapsed to one
+//                  column per frame and scrolled, and it is the next file.
+// ============================================================================
+//  BELOW HERE, TO THE SAI SECTION, IS lms_carfac.jsfx UNCHANGED
+// ============================================================================
+//  @cite google-carfac -- EEL2 port of design_filters, car_step, design_ihc, ihc_step, AGC
+//  @cite lyon-2017 -- cascade of asymmetric resonators, two-cap hair cell, four-stage AGC
+//  Port of car_step() and design_filters() from the vendored google/carfac
+//  reference (ear/carfac.py:305 and :132). This is the travelling wave --
+//  a chain of resonators, each fed by the one above it, walked in order,
+//  every sample.
+//
+//  WHY THIS PART FIRST. Lyon's own comment on the reference reads "most of
+//  the update is parallel; finally we ripple inputs at the end." That ripple
+//  is the only piece that cannot be vectorised: stage ch's input is stage
+//  ch-1's output from THIS sample, not the last one. Numpy has to drop out
+//  of its fast path and walk a Python loop over 83 channels, 44100 times a
+//  second. That walk is the whole reason for depythonizing, and a serial
+//  chain of scalar state is precisely what EEL2 is good at.
+//
+//  WHAT IS HERE:   the pole ladder, design_filters, car_step, the two_cap
+//                  inner hair cell (design_ihc + ihc_step), and the
+//                  four-stage AGC with its feedback into the cascade.
+//                  The cochleagram is NOT here -- it plots wall time and
+//                  this file plots lag, so its ring and its @gfx are gone
+//                  and lms_carfac.jsfx keeps them.
+//
+//  Slider 5 opens the AGC loop, which holds dzb and dg at zero -- exactly
+//  what the reference does with the AGC disabled, and what the per-stage
+//  verification tests use so each stage is measured on its own.
+//
+//  THE HAIR CELL IS WHERE THE POLARITY CORNER LIVES. test_02b measured
+//  2088 Hz and test_05 turned it into a law -- corner = 0.656/tau1_in,
+//  slope -1.015 against a perfect one-pole's -1.000 -- and the cause is
+//  cap1, the first capacitor below, NOT the tau_lpf smoothing, which was
+//  the first guess and was wrong. So tau1_in is not a magic number here.
+//  Pick the corner you want and solve for it.
+//
+//  Above that corner the cell cannot follow the fine structure and its
+//  voltage settles at the average, which is identical for x and -x. That
+//  is the whole out-of-phase-overheads problem, and it is these five
+//  lines of capacitor update that cause it.
+//
+//  KNOWN PRECISION HAZARD, worth stating before it bites: the reference
+//  stores pole_freqs as float32 (carfac.py:1340, with the comment "float64
+//  didn't help"). EEL2 is float64 everywhere and has no float32. So the
+//  coefficients cannot match bit for bit, and the diff must be read as a
+//  tolerance rather than an equality. If the error sits near 1e-7 relative
+//  that is the float32 pole frequencies and nothing else; if it is larger,
+//  it is a real bug and belongs to me.
+//
+//  No convolutions. No kernels. No matrices. A chain, walked in order,
+//  which is what a cochlea is.
+// ============================================================================
+
+slider1:0<0,1,1{Run,Bypass}>-Bypass
+slider2:50<10,60,1>-Max lag (ms) [the longest period the image can hold]
+slider3:512<128,2048,128>-Segment (samples) [hop between frames]
+slider4:2<1,8,1>-Triggers per frame
+slider5:0<0,1,1{Closed loop (AGC on),Open loop (AGC off)}>-AGC
+slider6:1<0,1,1{Linear lag,Log lag}>-Lag axis
+slider7:0<0,1,1{NAP (after hair cell),BM (cascade only)}>-Trigger source
+slider8:12<-20,60,1>-Display gain (dB)
+slider9:0<0,1,1{Image,Note log}>-Panel
+slider10:0<0,1,1{Half ERB (83 ch, reference),Whole ERB (42 ch, half cost)}>-Channel density
+
+// ---- the recognizer's controls ----
+// PATH MEMORY is the un-episoding constant: how much of a node's evidence
+// survives into the next frame's prediction. At 0.9 a perfectly-matching
+// sound converges to 10x a single frame's score; at 0 the recognizer is
+// memoryless feature matching. SILENCE DECAY is the leak with no percept
+// to feed it. LEARN SLOT is a slider so arming can be automated/recorded,
+// not only clicked.
+slider11:0.9<0.5,0.99,0.01>-Path memory (evidence carry per frame)
+slider12:0.6<0,1,0.05>-Pitch weight (0 = transposition invariant)
+slider13:1<0.5,3,0.1>-Tolerance scale
+slider14:0.97<0.8,1,0.005>-Silence decay per frame
+slider15:0<0,8,1>-Learn slot (0 = off)
+
+// Audio passes through untouched. This is a MONITOR: the cochlea and the
+// image are a tap off the signal, and the thing you hear is the thing you
+// fed it, so the picture and your ears are looking at the same object.
+in_pin:left
+in_pin:right
+out_pin:left
+out_pin:right
+
+@init
+
+MAX_CH = 128;
+
+// ---- MEMORY LAYOUT ----
+// Flat arrays. Base addresses are constants so they survive @slider.
+pole_freqs = 0;
+c_r1   = pole_freqs + MAX_CH;   // damping, max-damping condition
+c_a0   = c_r1 + MAX_CH;         // rotation, cos
+c_c0   = c_a0 + MAX_CH;         // rotation, sin
+c_h    = c_c0 + MAX_CH;         // output tap off z2 (the zeros)
+c_g0   = c_h  + MAX_CH;         // stage gain at rest, unity gain at DC
+c_zr   = c_g0 + MAX_CH;         // how r relates to undamping
+
+s_z1   = c_zr + MAX_CH;         // resonator state
+s_z2   = s_z1 + MAX_CH;         // resonator state, quadrature
+s_za   = s_z2 + MAX_CH;         // z2 delayed one sample, for velocity
+s_zb   = s_za + MAX_CH;         // undamping (static without the AGC)
+s_zy   = s_zb + MAX_CH;         // stage output, then the ripple result
+s_g    = s_zy + MAX_CH;         // stage gain (static without the AGC)
+s_ac   = s_g  + MAX_CH;         // AC coupler state, the DC blocker
+s_out  = s_ac + MAX_CH;         // ac_diff, what car_step returns (BM)
+
+s_cap1 = s_out  + MAX_CH;       // hair cell, first capacitor -- THE corner
+s_cap2 = s_cap1 + MAX_CH;       // hair cell, second capacitor
+s_lpf1 = s_cap2 + MAX_CH;       // hair cell output smoothing
+s_nap  = s_lpf1 + MAX_CH;       // neural activity pattern, what ihc_step returns
+
+// AGC feedback into the cascade. These are the per-sample slopes the
+// AGC hands back, so damping slews toward its target over decim1
+// samples instead of stepping. Zero when the loop is open.
+c_ga   = s_nap + MAX_CH;        // stage gain as a quadratic in undamping
+c_gb   = c_ga + MAX_CH;
+c_gc   = c_gb + MAX_CH;
+s_dzb  = c_gc + MAX_CH;         // per-sample delta toward the new zb
+s_dg   = s_dzb + MAX_CH;        // per-sample delta toward the new g
+
+N_AGC = 4;
+a_mem   = s_dg + MAX_CH;              // [stage * MAX_CH + ch] smoothed level
+a_accum = a_mem + N_AGC * MAX_CH;     // decimation accumulator
+a_d     = a_accum + N_AGC * MAX_CH;   // this stage's decimated input
+a_work  = a_d + N_AGC * MAX_CH;       // descent carrier
+a_tmp   = a_work + MAX_CH;            // spatial smoothing scratch
+
+a_eps   = a_tmp + MAX_CH;             // [stage] one scalar each
+a_dec   = a_eps + N_AGC;
+a_ph    = a_dec + N_AGC;
+a_iters = a_ph + N_AGC;
+a_ntaps = a_iters + N_AGC;
+a_fir0  = a_ntaps + N_AGC;
+a_fir1  = a_fir0 + N_AGC;
+a_fir2  = a_fir1 + N_AGC;
+
+// Everything the SAI needs is sized from n_ch and from the sample rate,
+// neither of which is known yet -- build_poles() derives n_ch and it runs
+// at the bottom of @init. So the cascade's fixed layout ends here and the
+// SAI's begins at this mark, allocated once n_ch exists.
+sai_free = a_fir2 + N_AGC;
+SAI_NDMAX = 512;                      // display columns, an upper bound
+
+// The note log runs C1 to C8 in MIDI numbers. Not the whole 0..127 range:
+// below C1 the frame runs out of lag before it runs out of pitch, and
+// above C8 the tracker's own search window has already stopped. A slot
+// that can never be filled is a slot that lies about coverage.
+LOG_LO = 24;
+LOG_N  = 85;
+g_img_w = 0;
+
+// ---- MONTY'S MEMORY: A FIXED ADDRESS, ON PURPOSE ----
+// The SAI reallocates itself on a density change (sai_alloc moves every
+// stride because they are all n_ch-sized). Learned graphs must SURVIVE
+// that -- wiping a session's objects because someone clicked the channel
+// button would be the bug sai_reset's comment warns about, one level up.
+// So the recognizer lives at a fixed base far above any address the SAI
+// can reach: its worst case tops out under 4M at 192 kHz (ring 22800 x
+// 128 channels plus the image), and this sits at 6M inside JSFX's 8M.
+MTY_BASE   = 6000000;
+MTY_NOBJ   = 8;              // object slots
+MTY_NMAX   = 96;             // nodes per graph; a riff is dozens, not
+                             // thousands -- audio_sm graphs ran this size
+MTY_STRIDE = 8;              // m, place_oct, salience, t2..t5, hits
+
+// Locations in the Python's own printed meters: 0.1 m per octave of lag
+// (so x is pitch, negated -- longer lag is lower pitch), and place mapped
+// through the pole ladder to octaves of CF. Octaves, not channel indices,
+// so a graph learned at 83 channels reads true at 42 and at any rate.
+MTY_XPS    = 0.1 / 12;       // meters per semitone of pitch
+MTY_YPO    = 0.036;          // meters per octave of place (83 ch x 4 mm
+                             // spanning ~9 octaves, the Python's scale)
+MTY_DEDUP  = 0.003;          // learning dedup radius, m (vibrato-safe)
+MTY_R      = 0.008;          // displacement match radius, m (x tol scale).
+                             // MEASURED, not guessed: at 0.015 (~1.8
+                             // semitones of x) an off-by-a-semitone path
+                             // still connected and a minor triad scored
+                             // 0.78 against the major's graph; at 0.008
+                             // (~1 semitone) the sim separates them 0.84
+                             // vs 0.13 while pitch jitter (0.08 semis)
+                             // keeps true paths intact -- monty_sim.py
+
+mty_nodes  = MTY_BASE;                                // [ob*NMAX*STRIDE..]
+mty_n      = mty_nodes + MTY_NOBJ * MTY_NMAX * MTY_STRIDE;  // [ob] counts
+mty_ev     = mty_n   + MTY_NOBJ;                      // [ob*NMAX] evidence
+mty_evp    = mty_ev  + MTY_NOBJ * MTY_NMAX;           // scratch, one object
+mty_E      = mty_evp + MTY_NMAX;                      // [ob] object evidence
+c_lp       = mty_E   + MTY_NOBJ;                      // [ch] log2 pole freq
+nap_acc    = c_lp    + MAX_CH;                        // [ch] NAP sum, hop
+nap_mean   = nap_acc + MAX_CH;                        // [ch] committed mean
+
+// ---- PARAMETERS ----
+// CarParams defaults, carfac.py:51. Named, not inlined, so a sweep later
+// changes one line rather than hunting magic numbers.
+velocity_scale = 0.1;
+v_offset       = 0.04;
+min_zeta       = 0.10;
+max_zeta       = 0.35;
+first_pole_theta = 0.85 * $pi;
+zero_ratio_sq  = 2.0;           // zero_ratio = sqrt(2), used only squared
+hf_damp_comp   = 0.5;
+erb_per_step   = 0.5;
+min_pole_hz    = 30;
+erb_break_freq = 165.3;         // Greenwood map's break frequency
+erb_q          = 1000 / (24.7 * 4.37);
+ac_corner_hz   = 20;
+high_f_factor  = 0.0;
+
+ac_coeff = 2 * $pi * ac_corner_hz / srate;
+
+// AgcParams defaults, carfac.py:920. Four stages, each 4x slower than
+// the last and updated
+// at a lower rate than the one before it.
+//
+// THE SLOWEST STAGE IS tau = 0.128 s BEHIND 64x TOTAL DECIMATION, which
+// is why clip length is not a free choice. Anything under about a
+// second measures the loop mid-transient rather than the ear, and the
+// project already has that on record: the polarity corner reads 2088 Hz
+// on a 100 ms clip and 2122 Hz on a 250 ms one, same code, same
+// stimulus. The difference is the AGC not having settled. A model too
+// slow to run long signals does not merely take longer -- it answers a
+// different question and does not say so.
+agc_stage_gain = 2;
+agc_mix_coeff  = 0.5;   // binaural only; unused for one ear
+
+// IhcTwoCapParams defaults, carfac.py:403. tau1_in is the one that sets
+// the polarity corner: corner = 0.656 / tau1_in, so 200 us gives 2088 Hz.
+ihc_tau_lpf  = 0.000080;
+ihc_tau1_out = 0.000500;
+ihc_tau1_in  = 0.000200;
+ihc_tau2_out = 0.001;
+ihc_tau2_in  = 0.010;
+
+// ---- THE POLE LADDER ----
+// n_ch is DERIVED, never chosen: step down by half an ERB from
+// 0.85*pi until you fall under 30 Hz, and however many steps that
+// takes is how many stages the anatomy gets. 83 at 44.1k.
+function build_poles() local(pole_hz, hf) (
+  n_ch = 0;
+  pole_hz = first_pole_theta * srate / (2 * $pi);
+  while(pole_hz > min_pole_hz ? (
+    pole_freqs[n_ch] = pole_hz;
+    n_ch += 1;
+    hf = 1.0 - high_f_factor * (pole_hz / srate) * (pole_hz / srate);
+    pole_hz -= hf * erb_per_step * ((erb_break_freq + pole_hz) / erb_q);
+    n_ch < MAX_CH;                    // guard, never reached at audio rates
+  ) : 0);
+);
+
+// ---- COEFFICIENT DESIGN ----
+// ---- STAGE GAIN, IN A FORM THAT DOES NOT CANCEL ----
+// The reference writes it (carfac.py:251) as
+//
+//     g = (1 - 2*r*a0 + r^2) / (1 - 2*r*a0 + h*r*c0 + r^2)
+//
+// and at the apex r -> 1 and a0 = cos(theta) -> 1, so that numerator is
+// a difference of near-equal order-1 terms worth about 1e-5. It is the
+// single worst-conditioned expression in the model.
+//
+// WHAT THAT COSTS, measured against mpmath at 60 digits (test 25):
+//   float32, as the reference ships     g0 9.4e-04   ga 4.5e-01
+//   float64, this form                  g0 1.4e-12   ga 1.6e-09
+//   float64, the form below             g0 2.2e-16   ga 2.0e-13
+//
+// So this is NOT a bug fix for us -- float64 was already three orders
+// under the 5.9e-08 the whole ear agrees to. It is margin, and margin
+// that is worth having because ga is a SECOND difference and its error
+// grows with sample rate while the stable form's does not:
+//
+//     44.1k  1.6e-09      96k  8.6e-09      192k  1.1e-08
+//
+// At 192 kHz the old form is within a factor of 5 of the ear's own
+// measured agreement. The form below is 6e-14 at every rate tested.
+//
+// THE IDENTITY.  1 - 2*r*a0 + r^2  ==  (1-r)^2 + 2*r*(1-a0),
+// and             1 - a0           ==  c0^2 / (1 + a0),
+// giving          num = (1-r)^2 + 2*r*c0^2/(1+a0)
+// in which every term is non-negative and nothing near-equal is
+// subtracted. (1-r) cancels too and gets the same treatment: with
+// r1 = 1 - zr*max_zeta and zrc = zr*(max_zeta - mz),
+//
+//     1 - r = zr*(max_zeta - (max_zeta - mz)*u)
+//
+// which is a product of positives for every u in [0, 1].
+//
+// Design-time only. Nothing in the sample loop changed.
+function stage_g(u, a0, c0, h, zr, r1, zrc, mz) local(r, omr, num) (
+  r   = r1 + zrc * u;
+  omr = zr * (max_zeta - (max_zeta - mz) * u);
+  num = omr * omr + 2 * r * c0 * c0 / (1 + a0);
+  num / (num + h * r * c0);
+);
+
+// design_filters + design_stage_g, carfac.py:132 and :230.
+function design() local(ch, pf, theta, c0, a0, x, zr, r1, mz, zrc, f, h,
+                        gg0, gg1, gghalf) (
+  ch = 0;
+  loop(n_ch,
+    pf = pole_freqs[ch];
+    theta = pf * (2 * $pi / srate);
+
+    c0 = sin(theta);
+    a0 = cos(theta);
+
+    // Compress theta at the top to buy a little more Q up there.
+    x  = theta / $pi;
+    zr = $pi * (x - hf_damp_comp * x * x * x);
+
+    r1 = 1 - zr * max_zeta;
+
+    // Raise the min damping where stages are spaced further apart,
+    // by pulling 25% of the way toward erb/pole.
+    mz  = min_zeta + 0.25 * (((erb_break_freq + pf) / erb_q) / pf - min_zeta);
+    zrc = zr * (max_zeta - mz);
+
+    // The zeros arrive via h. f = zero_ratio^2 - 1, nominally 1.
+    f = zero_ratio_sq - 1;
+    h = c0 * f;
+
+    c_r1[ch] = r1;
+    c_a0[ch] = a0;
+    c_c0[ch] = c0;
+    c_h[ch]  = h;
+    c_zr[ch] = zrc;
+    c_lp[ch] = log(pf) / log(2);   // place in octaves, for the recognizer
+
+    // Stage gain for unity gain at DC, at full undamping (ohc_health = 1).
+    c_g0[ch] = stage_g(1, a0, c0, h, zr, r1, zrc, mz);
+
+    // The AGC moves undamping every update, and recomputing the exact
+    // stage gain each time is a divide per channel per update. The
+    // reference fits a quadratic through undamping 0, 0.5 and 1 instead
+    // and evaluates that (carfac.py:208, stage_g at :256). Sampling the
+    // exact function at three points is design-time work; this is the
+    // hot path, and it has to be cheap or the loop cannot run live.
+    gg0    = stage_g(0,   a0, c0, h, zr, r1, zrc, mz);
+    gg1    = stage_g(1,   a0, c0, h, zr, r1, zrc, mz);
+    gghalf = stage_g(0.5, a0, c0, h, zr, r1, zrc, mz);
+
+    c_ga[ch] = 2 * (gg0 + gg1 - 2 * gghalf);
+    c_gb[ch] = 4 * gghalf - 3 * gg0 - gg1;
+    c_gc[ch] = gg0;
+
+    ch += 1;
+  );
+);
+
+// ---- THE HAIR CELL'S DETECTION NONLINEARITY ----
+// carfac.py:478. Rectifying, but soft: a cubic over a cubic-plus-square,
+// offset so the tail reaches a little into negative x. The offset 0.175
+// is tuned in Lyon's book to put the 20% DC response threshold at 0.1.
+// THIS is where polarity information enters the nerve at all -- a
+// symmetric detector would be blind to a flip from the very start.
+function ihc_detect(x) local(z, z2, z3) (
+  z = max(0.0, x + 0.175);
+  z2 = z * z;
+  z3 = z2 * z;
+  z3 / (z3 + z2 + 0.1);
+);
+
+// ---- HAIR CELL DESIGN ----
+// carfac.py:582, the two_cap branch. Every rate below is a time constant
+// turned into a per-sample step, which is why they all divide by srate.
+function design_ihc() local(g1max, r1min, c1, r1, g10, r10, rest_i1, cap1_v,
+                            max_vrecep, g2max, r2min, c2, r2, sat_i2,
+                            rest_vrecep, g20, r20, rest_i2, cap2_v) (
+  g1max = ihc_detect(10);            // conductance at a very high level
+  r1min = 1 / g1max;
+  c1 = ihc_tau1_out * g1max;         // capacitor for min depletion tau
+  r1 = ihc_tau1_in / c1;             // resistance for the recharge tau
+
+  g10 = ihc_detect(0);               // the zero-signal equilibrium
+  r10 = 1 / g10;
+  rest_i1 = 1 / (r1 + r10);
+  cap1_v = 1 - rest_i1 * r1;
+
+  // Second cap the same shape, but driven by the receptor voltage
+  // rather than by the membrane directly.
+  max_vrecep = r1 / (r1min + r1);    // voltage divider from 1
+  g2max = max_vrecep;
+  r2min = 1 / g2max;
+  c2 = ihc_tau2_out * g2max;
+  r2 = ihc_tau2_in / c2;
+  sat_i2 = 1 / (2 * r2min + r2);     // 2x r2min for a 50% duty cycle
+
+  rest_vrecep = r1 * rest_i1;
+  g20 = rest_vrecep;
+  r20 = 1 / g20;
+  rest_i2 = 1 / (r2 + r20);
+  cap2_v = 1 - rest_i2 * r2;
+
+  ihc_lpf_coeff   = 1 - exp(-1 / (ihc_tau_lpf * srate));
+  ihc_out1_rate   = r1min / (ihc_tau1_out * srate);
+  ihc_in1_rate    = 1 / (ihc_tau1_in * srate);
+  ihc_out2_rate   = r2min / (ihc_tau2_out * srate);
+  ihc_in2_rate    = 1 / (ihc_tau2_in * srate);
+  ihc_output_gain = 1 / (sat_i2 - rest_i2);
+  ihc_rest_output = rest_i2 / (sat_i2 - rest_i2);
+  ihc_rest_cap1   = cap1_v;
+  ihc_rest_cap2   = cap2_v;
+);
+
+// ---- ONE SAMPLE OF HAIR CELL ----
+// carfac.py:814. "out" is charge depletion, "in" is restoration toward 1.
+// Order matters and is easy to get wrong: cap1 is updated from its OLD
+// value, and the receptor potential is then read from the NEW one.
+function ihc_step() local(ch, cond, rcur, rpot, o) (
+  ch = 0;
+  loop(n_ch,
+    cond = ihc_detect(s_out[ch]);
+
+    rcur = cond * s_cap1[ch];
+    s_cap1[ch] = s_cap1[ch] - rcur * ihc_out1_rate
+                 + (1 - s_cap1[ch]) * ihc_in1_rate;
+    rpot = 1 - s_cap1[ch];                       // the NEW cap1
+
+    o = rpot * s_cap2[ch];
+    s_cap2[ch] = s_cap2[ch] - o * ihc_out2_rate
+                 + (1 - s_cap2[ch]) * ihc_in2_rate;
+
+    o *= ihc_output_gain;                        // gain AFTER the cap2 update
+    s_lpf1[ch] += ihc_lpf_coeff * (o - s_lpf1[ch]);
+    s_nap[ch] = s_lpf1[ch] - ihc_rest_output;
+
+    ch += 1;
+  );
+);
+
+// ---- AGC: SPATIAL FILTER DESIGN ----
+// carfac.py:953. Moment matching: pick FIR taps whose mean is the
+// intended delay and whose variance is the intended spread, then check
+// the centre tap did not go too small. Results land in fir_a/b/c and
+// fir_ok because EEL2 functions return one value.
+function design_fir(n_taps, dvar, mdelay, n_iter) local(a, b, md, dv) (
+  md = mdelay / n_iter;
+  dv = dvar / n_iter;
+  n_taps == 3 ? (
+    a = (dv + md * md - md) / 2;
+    b = (dv + md * md + md) / 2;
+    fir_a = a; fir_b = 1 - a - b; fir_c = b;
+    fir_ok = fir_b >= 0.25;
+  ) : (
+    a = ((dv + md * md) * 2 / 5 - md * 2 / 3) / 2;
+    b = ((dv + md * md) * 2 / 5 + md * 2 / 3) / 2;
+    fir_a = a / 2; fir_b = 1 - a - b; fir_c = b / 2;
+    fir_ok = fir_b >= 0.15;
+  );
+);
+
+// ---- AGC DESIGN ----
+// carfac.py:1009. Four stages; each is 4x slower and runs at a lower
+// rate than the one before it, so the expensive smoothing happens
+// rarely and the fast path stays cheap.
+function design_agc() local(stage, decim, tau, ntimes, delay, spread_sq,
+                            s1, s2, ntaps, niter, total_dc_gain) (
+  decim = 1;
+  total_dc_gain = 0;
+  stage = 0;
+  loop(N_AGC,
+    a_dec[stage] = stage == 0 ? 8 : 2;
+    a_ph[stage] = 0;
+    tau = 0.002 * pow(4, stage);
+    decim = decim * a_dec[stage];
+
+    // how much new input each update takes
+    a_eps[stage] = 1 - exp(-decim / (tau * srate));
+
+    ntimes = tau * (srate / decim);        // smoothings per time constant
+    s1 = 1.0 * pow(sqrt(2), stage);        // agc1_scales
+    s2 = 1.65 * pow(sqrt(2), stage);       // agc2_scales, spread toward base
+    delay = (s2 - s1) / ntimes;
+    spread_sq = (s1 * s1 + s2 * s2) / ntimes;
+
+    // Try a 3-tap once; if the centre tap is too small go to 5 taps;
+    // if still too small, apply the 5-tap more times rather than going
+    // wider. Same escalation as the reference, same order.
+    ntaps = 3; niter = 1;
+    design_fir(ntaps, spread_sq, delay, niter);
+    while(fir_ok ? 0 : (
+      ntaps == 3 ? (ntaps = 5) : (niter += 1);
+      design_fir(ntaps, spread_sq, delay, niter);
+      niter < 16;
+    ));
+
+    a_ntaps[stage] = ntaps;
+    a_iters[stage] = niter;
+    a_fir0[stage] = fir_a;
+    a_fir1[stage] = fir_b;
+    a_fir2[stage] = fir_c;
+
+    total_dc_gain += pow(agc_stage_gain, stage);
+    stage += 1;
+  );
+  // stage 0 scales the detector down by the loop's total DC gain
+  agc_detect_scale = 1 / total_dc_gain;
+);
+
+// ---- AGC: SPATIAL SMOOTHING ----
+// carfac.py:1471. Smoothing ALONG THE COCHLEA, not in time: loud
+// neighbours turn your gain down too, which is how masking gets into
+// the model. Edge handling replicates rather than zero-pads, and the
+// 5-tap's edge rule is odd enough (carfac.py:1407, :1454) that it is
+// written out here literally rather than guessed at.
+function spatial_smooth(stage) local(ch, n, f0, f1, f2, taps, base,
+                                     sr1, sr2, sl1, sl2) (
+  base = a_mem + stage * MAX_CH;
+  f0 = a_fir0[stage]; f1 = a_fir1[stage]; f2 = a_fir2[stage];
+  taps = a_ntaps[stage];
+  n = n_ch;
+  loop(a_iters[stage],
+    ch = 0;
+    loop(n, a_tmp[ch] = base[ch]; ch += 1;);
+    ch = 0;
+    loop(n,
+      taps == 3 ? (
+        base[ch] = f0 * a_tmp[max(ch - 1, 0)]
+                 + f1 * a_tmp[ch]
+                 + f2 * a_tmp[min(ch + 1, n - 1)];
+      ) : (
+        sr1 = a_tmp[max(ch - 1, 0)];
+        sr2 = ch >= 2 ? a_tmp[ch - 2] : a_tmp[ch];
+        sl1 = a_tmp[min(ch + 1, n - 1)];
+        sl2 = ch <= n - 3 ? a_tmp[ch + 2]
+                          : (ch == n - 2 ? a_tmp[n - 1] : a_tmp[n - 2]);
+        base[ch] = f0 * (sr2 + sr1) + f1 * a_tmp[ch] + f2 * (sl1 + sl2);
+      );
+      ch += 1;
+    );
+  );
+);
+
+// ---- ONE SAMPLE OF AGC ----
+// carfac.py:1216 and its recursion at :1138. The reference recurses;
+// EEL2 has no recursion, so the same traversal is written as a descent
+// and an unwind, which is what the recursion was doing anyway.
+//
+// DESCENT: stage 0 accumulates every sample and only does real work
+// every 8th. When it does, its decimated average becomes stage 1's
+// input, which accumulates and works every 2nd of those, and so on. Most
+// samples stop at the first test -- that is the point of the design, and
+// it is why a four-stage feedback loop is affordable per sample.
+//
+// UNWIND: each stage adds its slower neighbour's level (times the stage
+// gain), smooths in time, then smooths in space. It has to run deepest
+// first because a stage reads the NEW value of the one below it.
+//
+// Returns 1 if stage 0 updated, which is when the cascade gets new
+// damping.
+function agc_step() local(ch, stage, deepest, dec, base, dbase, abase, v) (
+  ch = 0;
+  loop(n_ch, a_work[ch] = agc_detect_scale * s_nap[ch]; ch += 1;);
+
+  stage = 0;
+  deepest = -1;
+  while(
+    abase = a_accum + stage * MAX_CH;
+    ch = 0;
+    loop(n_ch, abase[ch] += a_work[ch]; ch += 1;);
+
+    a_ph[stage] = (a_ph[stage] + 1) % a_dec[stage];
+    a_ph[stage] != 0 ? (
+      0;                                  // not this stage's turn; stop
+    ) : (
+      dec = a_dec[stage];
+      dbase = a_d + stage * MAX_CH;
+      ch = 0;
+      loop(n_ch,
+        dbase[ch] = abase[ch] / dec;
+        abase[ch] = 0;
+        a_work[ch] = dbase[ch];           // becomes the next stage's input
+        ch += 1;
+      );
+      deepest = stage;
+      stage < N_AGC - 1 ? (stage += 1; 1;) : 0;
+    );
+  );
+
+  deepest < 0 ? 0 : (
+    stage = deepest;
+    while(
+      base = a_mem + stage * MAX_CH;
+      dbase = a_d + stage * MAX_CH;
+      ch = 0;
+      loop(n_ch,
+        v = dbase[ch];
+        stage < N_AGC - 1 ? (
+          v += agc_stage_gain * a_mem[(stage + 1) * MAX_CH + ch];
+        );
+        base[ch] += a_eps[stage] * (v - base[ch]);
+        ch += 1;
+      );
+      spatial_smooth(stage);
+      stage -= 1;
+      stage >= 0;
+    );
+    1;
+  );
+);
+
+// ---- CLOSING THE LOOP ----
+// carfac.py:1530. The AGC's slowest-moving level becomes UNDAMPING, and
+// undamping is what the cascade's r is built from -- so a loud sound
+// damps the resonators that heard it. This is the only place anything
+// downstream writes back into the sensor.
+//
+// The deltas are divided by decim1 because the AGC only updates every 8
+// samples and the cascade runs every one. Stepping the damping would
+// click; this slews it across the gap instead.
+function close_agc_loop() local(ch, u, newg) (
+  ch = 0;
+  loop(n_ch,
+    u = 1 - a_mem[ch];                     // stage 0 level, ohc_health = 1
+    newg = (c_ga[ch] * u + c_gb[ch]) * u + c_gc[ch];
+    s_dzb[ch] = (c_zr[ch] * u - s_zb[ch]) / a_dec[0];
+    s_dg[ch]  = (newg - s_g[ch]) / a_dec[0];
+    ch += 1;
+  );
+);
+
+// ---- RESET ----
+// zb starts at zr and g at g0, exactly as CarState.__init__ does
+// (carfac.py:288); the hair cell starts at its own quiescent voltages,
+// as IhcState.__init__ does (carfac.py:711). A hair cell does not start
+// at zero -- it starts charged, and starting it at zero would produce a
+// settling transient that is not in the reference.
+function car_reset() local(ch) (
+  ch = 0;
+  loop(MAX_CH,
+    s_z1[ch]  = 0;
+    s_z2[ch]  = 0;
+    s_za[ch]  = 0;
+    s_zy[ch]  = 0;
+    s_ac[ch]  = 0;
+    s_out[ch] = 0;
+    s_zb[ch]  = c_zr[ch];
+    s_g[ch]   = c_g0[ch];
+
+    s_cap1[ch] = ihc_rest_cap1;
+    s_cap2[ch] = ihc_rest_cap2;
+    s_lpf1[ch] = ihc_rest_output;
+    s_nap[ch]  = 0;
+
+    s_dzb[ch] = 0;
+    s_dg[ch]  = 0;
+
+    ch += 1;
+  );
+
+  // AGC state: all levels and accumulators at zero, all decimation
+  // phases at zero (AgcState.__init__, carfac.py:1122).
+  ch = 0;
+  loop(N_AGC * MAX_CH,
+    a_mem[ch] = 0;
+    a_accum[ch] = 0;
+    a_d[ch] = 0;
+    ch += 1;
+  );
+  ch = 0;
+  loop(N_AGC, a_ph[ch] = 0; ch += 1;);
+);
+
+// ---- THE OUTER HAIR CELL NONLINEARITY ----
+// carfac.py:748. A quadratic limited by a rational function so it falls to
+// zero at high velocity and stops undamping there. This is the active
+// element -- the cochlea putting energy back into the wave.
+function ohc_nlf(v) (
+  1.0 / (1.0 + sqr(v * velocity_scale + v_offset));
+);
+
+// ---- ONE SAMPLE ----
+function car_step(x) local(ch, v, r, z1o, z2o, io) (
+
+  // ---- the parallel part ----
+  // Each stage updates from its own previous state only, so the order of
+  // this loop cannot matter. z1o/z2o hold the old values because the new
+  // z1 and z2 each need both of them.
+  ch = 0;
+  loop(n_ch,
+    // AGC interpolation. dzb and dg are the per-sample slopes the AGC
+    // left behind, and they are zero when the loop is open -- which is
+    // exactly what the reference does with the AGC disabled.
+    s_g[ch]  += s_dg[ch];
+    s_zb[ch] += s_dzb[ch];
+
+    z1o = s_z1[ch];
+    z2o = s_z2[ch];
+
+    v = z2o - s_za[ch];                    // velocity: z2 minus its own past
+    r = c_r1[ch] + s_zb[ch] * ohc_nlf(v);
+    s_za[ch] = z2o;
+
+    // reduce by r, rotate by the fixed cos/sin pair
+    s_z1[ch] = r * (c_a0[ch] * z1o - c_c0[ch] * z2o);
+    s_z2[ch] = r * (c_c0[ch] * z1o + c_a0[ch] * z2o);
+
+    s_zy[ch] = c_h[ch] * s_z2[ch];         // partial output, off the NEW z2
+
+    ch += 1;
+  );
+
+  // ---- the ripple ----
+  // THE serial part, and the reason this file exists. Stage ch's input is
+  // stage ch-1's output from this same sample, so it cannot be reordered
+  // or vectorised and must run low index to high. Sound enters at the
+  // high-CF end and travels down, losing energy at each stage -- which is
+  // why cf[i] is where energy is ABSORBED and not what stage i responds
+  // to (test_12).
+  io = x;
+  ch = 0;
+  loop(n_ch,
+    s_z1[ch] += io;
+    io = s_g[ch] * (io + s_zy[ch]);
+    s_zy[ch] = io;
+    ch += 1;
+  );
+
+  // ---- AC coupling ----
+  // One-pole DC blocker per stage. What comes out is the DIFFERENCE, not
+  // the smoothed signal.
+  ch = 0;
+  loop(n_ch,
+    v = s_zy[ch] - s_ac[ch];
+    s_ac[ch] += ac_coeff * v;
+    s_out[ch] = v;
+    ch += 1;
+  );
+);
+
+// ---- ONE SAMPLE, ONE WALK ----
+// car_step + ihc_step + the SAI ring write, fused. The originals above
+// are kept as the readable reference (and car_reset's documentation of
+// the state they share); THIS is what @sample actually calls.
+//
+// WHY FUSING IS LEGAL HERE, spelled out because it is the whole trick:
+// the only cross-channel dependency in the entire per-sample update is
+// the ripple -- stage ch's input is stage ch-1's output from THIS
+// sample. Everything else (resonator, DC blocker, hair cell, ring
+// write) depends on channel ch alone. So one walk in ascending order
+// carries the ripple in a local and does all five jobs per channel
+// while its state is hot, instead of five separate 83-iteration loops
+// each re-loading what the last one just stored. Same arithmetic, same
+// order, bit-identical output. MEASURED HONESTLY: barely moved RT on a
+// real session -- EEL2's loop overhead was already cheap, and the cost
+// is the arithmetic itself. Kept anyway: it is simpler to schedule, one
+// walk instead of five, and it is where the ring write lives now. The
+// lever that actually moved RT is channel density (slider10).
+//
+// ihc_detect and ohc_nlf are inlined by hand for the same reason --
+// EEL2 function calls are cheap but not free, and this loop runs
+// 3.7 million times a second at 44.1k.
+function ear_step(x, use_nap) local(ch, v, r, z1o, z2o, io, z, zz2, zz3,
+                                    cond, rcur, o, napv) (
+  io = x;
+  ch = 0;
+  loop(n_ch,
+    // AGC interpolation, then the resonator (car_step's parallel part)
+    s_g[ch]  += s_dg[ch];
+    s_zb[ch] += s_dzb[ch];
+    z1o = s_z1[ch];
+    z2o = s_z2[ch];
+    v = (z2o - s_za[ch]) * velocity_scale + v_offset;   // ohc_nlf, inlined
+    r = c_r1[ch] + s_zb[ch] / (1.0 + v * v);
+    s_za[ch] = z2o;
+    s_z1[ch] = r * (c_a0[ch] * z1o - c_c0[ch] * z2o) + io;   // + ripple in
+    s_z2[ch] = r * (c_c0[ch] * z1o + c_a0[ch] * z2o);
+    io = s_g[ch] * (io + c_h[ch] * s_z2[ch]);                // ripple out
+    s_zy[ch] = io;
+
+    // AC coupling
+    v = io - s_ac[ch];
+    s_ac[ch] += ac_coeff * v;
+    s_out[ch] = v;
+
+    // hair cell (ihc_step's body, ihc_detect inlined)
+    z = max(0.0, v + 0.175);
+    zz2 = z * z; zz3 = zz2 * z;
+    cond = zz3 / (zz3 + zz2 + 0.1);
+    rcur = cond * s_cap1[ch];
+    s_cap1[ch] = s_cap1[ch] - rcur * ihc_out1_rate
+                 + (1 - s_cap1[ch]) * ihc_in1_rate;
+    o = (1 - s_cap1[ch]) * s_cap2[ch];
+    s_cap2[ch] = s_cap2[ch] - o * ihc_out2_rate
+                 + (1 - s_cap2[ch]) * ihc_in2_rate;
+    o *= ihc_output_gain;
+    s_lpf1[ch] += ihc_lpf_coeff * (o - s_lpf1[ch]);
+    napv = s_lpf1[ch] - ihc_rest_output;
+    s_nap[ch] = napv;
+
+    // the recognizer's timbre pathway: mean NAP over the hop, so the
+    // feature averages over the note's sustain instead of wearing the
+    // strobe instant's attack (the audio_sm lesson, kept)
+    nap_acc[ch] += napv;
+
+    // one column of nerve into the SAI ring, rectified (see @sample for
+    // why a signed trigger source would halve-period the image)
+    sai_ib[ch * sai_ring + sai_wp] = max(use_nap ? napv : v, 0);
+
+    ch += 1;
+  );
+);
+
+// ---- COLOUR RAMP ----
+// Dark blue through purple and red to pale yellow. Defined in @init so
+// @gfx can call it, per the JSFX scoping rule. The 0.45 exponent is a
+// display gamma: cochlear output spans orders of magnitude and a linear
+// ramp shows only the loudest band.
+function ramp(v) local(t, u) (
+  t = min(max(v, 0), 1);
+  t = pow(t, 0.45);
+  t < 0.30 ? (
+    u = t / 0.30;
+    gfx_r = 0.02 + u * 0.28; gfx_g = 0.02 + u * 0.04; gfx_b = 0.06 + u * 0.30;
+  ) : t < 0.60 ? (
+    u = (t - 0.30) / 0.30;
+    gfx_r = 0.30 + u * 0.50; gfx_g = 0.06 + u * 0.14; gfx_b = 0.36 - u * 0.12;
+  ) : t < 0.85 ? (
+    u = (t - 0.60) / 0.25;
+    gfx_r = 0.80 + u * 0.18; gfx_g = 0.20 + u * 0.42; gfx_b = 0.24 - u * 0.14;
+  ) : (
+    u = (t - 0.85) / 0.15;
+    gfx_r = 0.98 + u * 0.02; gfx_g = 0.62 + u * 0.36; gfx_b = 0.10 + u * 0.75;
+  );
+);
+
+// ---- UI PRIMITIVES ----
+// In @init because JSFX only lets @gfx call functions defined there.
+//
+// MODELLED ON lms_core.jsfx-inc's draw_bar, including its capture latch,
+// after I first wrote this from memory and it did nothing at all. The
+// mouse variables in JSFX are mouse_x / mouse_y / mouse_cap -- there is
+// no gfx_ prefix on them, which is what I had, so every hit test read
+// zero forever.
+//
+// THE LATCH: the bar a drag STARTED on keeps the drag. Without it every
+// bar the cursor crosses while the button is held snaps to the pointer.
+// car_cap_on is what makes it safe from a cold start, since EEL2 globals
+// begin at 0 and testing coordinates alone would hand an un-clicked
+// control at (0,0) every drag on the panel.
+function ui_fill(x, y, w, h, r, g, b) (
+  gfx_r = r; gfx_g = g; gfx_b = b; gfx_a = 1;
+  gfx_rect(x, y, w, h);
+);
+
+function ui_border(x, y, w, h) (
+  gfx_r = 0.20; gfx_g = 0.21; gfx_b = 0.25; gfx_a = 1;
+  gfx_rect(x, y, w, 1); gfx_rect(x, y + h - 1, w, 1);
+  gfx_rect(x, y, 1, h); gfx_rect(x + w - 1, y, 1, h);
+);
+
+function ui_pressed(x, y, w, h) (
+  (mouse_cap & 1) && !(last_cap & 1) &&
+  mouse_x >= x && mouse_x <= x + w &&
+  mouse_y >= y && mouse_y <= y + h;
+);
+
+// Draws a horizontal bar and RETURNS its (possibly dragged) value.
+function ui_bar(bx, by, bw, bh, val, vmin, vmax) local(nrm, fw, nn) (
+  nrm = max(0, min(1, (val - vmin) / (vmax - vmin)));
+  fw = nrm * bw;
+  ui_fill(bx, by, bw, bh, 0.12, 0.12, 0.16);
+  fw > 0 ? (
+    ui_fill(bx, by, fw, bh, 0.12, 0.36, 0.51);
+    ui_fill(bx, by, fw, floor(bh / 2), 0.16, 0.48, 0.68);
+    ui_fill(bx, by, fw, 1, 0.20, 0.60, 0.85);
+  );
+  ui_border(bx, by, bw, bh);
+
+  !(mouse_cap & 1) ? car_cap_on = 0;
+  ui_pressed(bx, by, bw, bh) ? (
+    car_cap_on = 1; car_cap_x = bx; car_cap_y = by;
+  );
+  (mouse_cap & 1) && car_cap_on && car_cap_x == bx && car_cap_y == by ? (
+    nn = max(0, min(1, (mouse_x - bx) / bw));
+    val = vmin + nn * (vmax - vmin);
+  );
+  val;
+);
+
+function ui_toggle(tx, ty, tw, th, on) (
+  on ? ui_fill(tx, ty, tw, th, 0.12, 0.36, 0.51)
+     : ui_fill(tx, ty, tw, th, 0.10, 0.10, 0.13);
+  ui_border(tx, ty, tw, th);
+);
+
+// ============================================================================
+//  THE SAI
+// ============================================================================
+
+// ---- MEMORY ----
+// Reserved at the WORST case of every control, not at the current one, so
+// that turning a knob never has to move an allocation while the audio
+// thread is reading through it. The design function then works inside
+// that reservation with the strides it actually needs.
+function sai_alloc() local(smax, twmax) (
+  smax  = ceil(0.060 * srate) + 1;      // slider2's ceiling, 60 ms
+  twmax = 2048 + 1;                     // slider3's ceiling, plus one
+  // Widest buffer any legal setting can ask for: 8 triggers of the widest
+  // window, plus the frame, plus the one hop of slack amortisation needs.
+  sai_ringmax = smax + twmax + floor(3.5 * twmax) + 2048 + 4;
+  sai_smax = smax;
+
+  sai_ib   = sai_free;                          // [ch * sai_ring + pos]
+  sai_img  = sai_ib   + n_ch * sai_ringmax;     // [ch * sai_w + lag]
+  sai_win  = sai_img  + n_ch * smax;            // trigger taper
+  sai_dlo  = sai_win  + twmax;                  // display bin, first lag
+  sai_dhi  = sai_dlo  + SAI_NDMAX;              // display bin, last lag + 1
+  sai_marg = sai_dhi  + SAI_NDMAX;              // lag marginal, binned to screen
+
+  // The marginal at FULL lag resolution, which is where the tracker
+  // works. Two of them: one being filled as the channels are walked, one
+  // finished and safe to read. A tracker running on a half-summed
+  // marginal would see the low channels and not the high ones, and read
+  // the bass of a mix as the pitch of it.
+  sai_mgw  = sai_marg + SAI_NDMAX;              // filling
+  sai_mg   = sai_mgw  + smax;                   // finished
+  sai_lgn  = sai_mg   + smax;                   // note log, frames per note
+  sai_lgc  = sai_lgn  + LOG_N;                  // note log, summed cents
+  sai_lgw  = sai_lgc  + LOG_N;                  // @gfx sort scratch
+  sai_top  = sai_lgw  + LOG_N;
+);
+
+// The note log deliberately SURVIVES this. A redesign is a knob turn, and
+// wiping a take's worth of tracking because someone nudged MAX LAG would
+// be its own kind of bug. Only CLEAR clears it.
+function sai_reset() (
+  memset(sai_ib,  0, n_ch * sai_ring);
+  memset(sai_img, 0, n_ch * sai_w);
+  memset(sai_mgw, 0, sai_smax);
+  memset(sai_mg,  0, sai_smax);
+  sai_wp = 0; sai_k = 0; sai_r0 = 0; sai_ch = 0; sai_busy = 0;
+  sai_hold = 0; sai_f0 = 0; sai_last_m = -999;
+  sai_q_cur = 0; sai_q_run = 0; sai_qual = 0;
+);
+
+// ---- THE LAG AXIS OF THE PICTURE ----
+// Display only. The image itself is always sampled at the audio rate --
+// this decides which of those lag samples each screen column shows, and
+// nothing here can change what the model computes.
+//
+// Log is the default because lag is a PERIOD and periods are perceived in
+// ratios: an octave is a factor of two wherever you are, and on a linear
+// lag axis an octave up near 100 Hz is half the width of an octave down
+// near 50 Hz. The log_offset of 2.5 ms is the reference pitchogram's, and
+// it is there because log(0) is not a number -- adding an offset before
+// the log keeps the short-lag end finite and compresses it, which is
+// exactly where there is nothing to see anyway.
+//
+// 72 lags per octave, not the reference's 36, for the plain reason that
+// the panel is 700 px wide and 36 would leave 149 columns to stretch over
+// it. A display resolution, chosen against the screen, not the ear.
+function sai_build_axis() local(j, off, l0, lag, nxt, lo, hi) (
+  sai_log ? (
+    off = 0.0025 * srate;
+    l0  = 0.0005 * srate;
+    j = 0;
+    while(
+      j < SAI_NDMAX ? (
+        lag = (l0 + off) * pow(2, j / 72) - off;
+        lag < sai_w - 1 ? (
+          nxt = (l0 + off) * pow(2, (j + 1) / 72) - off;
+          lo = max(0, floor(lag + 0.5));
+          hi = min(sai_w, max(lo + 1, floor(nxt + 0.5)));
+          sai_dlo[j] = lo; sai_dhi[j] = hi;
+          j += 1; 1;
+        ) : 0;
+      ) : 0;
+    );
+    sai_nd = j;
+  ) : (
+    sai_nd = min(SAI_NDMAX, sai_w);
+    j = 0;
+    loop(sai_nd,
+      sai_dlo[j] = floor(j * sai_w / sai_nd);
+      sai_dhi[j] = max(sai_dlo[j] + 1, floor((j + 1) * sai_w / sai_nd));
+      j += 1;
+    );
+  );
+);
+
+// ---- DESIGN ----
+// Every one of these is cpp/sai.cc's, including the truncations. The
+// reference computes window_hop as a FLOAT half-window and then lets the
+// integer conversions fall where they fall, and a window width of 513
+// makes that a real half-sample -- so `floor` appears here in the same
+// three places C++ puts an implicit cast, and nowhere else.
+function sai_design() local(i, x) (
+  sai_w   = min(max(8, ceil(sai_lag_ms * 0.001 * srate)), sai_smax);
+  sai_hop = sai_seg;                  // input_segment_width
+  sai_tw  = sai_hop + 1;              // trigger_window_width
+  sai_nt  = sai_ntrig;                // num_triggers_per_frame
+  sai_fut = sai_w - 1;                // future_lags: trigger at column 0
+
+  // buffer_width(): the frame, plus enough overhang that a trigger found
+  // at the far edge of the last window still has a full frame behind it.
+  sai_buf = sai_w + floor((1 + (sai_nt - 1) * 0.5) * sai_tw);
+
+  // ...and one hop more, which is the amortisation slack. Nothing in the
+  // reference has this; it is what buys the right to walk the channels
+  // slowly while the writer keeps going.
+  sai_ring = sai_buf + sai_hop + 1;
+
+  sai_ws  = floor(sai_buf - sai_tw - (sai_nt - 1) * sai_tw * 0.5);
+  sai_wrs = sai_ws - sai_fut;         // window_range_start
+  sai_ors = 1 + sai_ws - sai_w;       // offset_range_start
+
+  // The taper: a half sine over the trigger window, so a peak in the
+  // middle of a window beats an equally tall one at its edge. That is
+  // what stops the same physical peak being picked twice by two
+  // overlapping windows.
+  sai_win_pv = -1;
+  i = 0;
+  loop(sai_tw,
+    x = sin($pi / sai_tw + i * ($pi - $pi / sai_tw) / (sai_tw - 1));
+    sai_win[i] = x;
+    x > sai_win_pv ? (sai_win_pv = x; sai_win_pk = i;);
+    i += 1;
+  );
+
+  // 174 ms of agreement before the quality readout may speak, however
+  // long a frame is. Measured, not chosen: the shortest hold that showed
+  // zero wrong-quality frames across the labelled takes.
+  sai_q_hold = ceil(0.174 * srate / sai_hop);
+
+  sai_build_axis();
+  sai_reset();
+);
+
+// ---- STABILIZE ONE CHANNEL ----
+// StabilizeSegment's inner loop for a single row. Called a few rows at a
+// time from @sample; every row reads from sai_r0, the origin latched at
+// the frame boundary, so the row walked last sees the same history as the
+// row walked first.
+//
+// THE FALLBACK IS THE REFERENCE'S AND IT IS DELIBERATELY ODD. When a
+// window holds nothing positive at all -- silence, or a channel sitting
+// below its own rest level -- peak_val is replaced by the peak of the
+// WINDOW FUNCTION, about 1.0, which makes alpha about 0.68. So silence
+// does not leave the image alone; it blends hard toward the flat nothing
+// it found. That is the image forgetting, and it is why a sound that
+// stops does not leave its ridge hanging on screen.
+function sai_stab_ch(c) local(rowb, imgb, w, wo, tt, k, pv, v, alpha, oma,
+                              src, i, ri) (
+  rowb = sai_ib  + c * sai_ring;
+  imgb = sai_img + c * sai_w;
+  w = 0;
+  loop(sai_nt,
+    wo = floor(w * sai_tw * 0.5);     // current_window_offset
+
+    // Choose a trigger point: the tapered peak inside this window.
+    pv = -1; tt = 0;
+    src = sai_r0 + sai_wrs + wo;
+    k = 0;
+    loop(sai_tw,
+      ri = src + k; ri >= sai_ring ? ri -= sai_ring;
+      v = rowb[ri] * sai_win[k];
+      v > pv ? (pv = v; tt = k;);
+      k += 1;
+    );
+    pv <= 0 ? (pv = sai_win_pv; tt = sai_win_pk;);
+    tt += wo;
+
+    // Blend the frame following the trigger into the image, weighted by
+    // how convincing the trigger was. A strong peak nearly replaces the
+    // row; a weak one barely moves it. This single line is the whole
+    // difference between an SAI and a running autocorrelation.
+    alpha = (0.025 + pv) / (0.5 + pv);
+    oma = 1 - alpha;
+    src = sai_r0 + tt + sai_ors;
+    i = 0;
+    loop(sai_w,
+      ri = src + i; ri >= sai_ring ? ri -= sai_ring;
+      imgb[i] = imgb[i] * oma + alpha * rowb[ri];
+      i += 1;
+    );
+    w += 1;
+  );
+
+  // This channel's finished row goes into the marginal on the way past,
+  // while it is still in cache. Summing the whole image again at the end
+  // of the frame would touch the same 180000 cells a second time for the
+  // same answer.
+  i = 0;
+  loop(sai_w, sai_mgw[i] += imgb[i]; i += 1;);
+);
+
+// ---- THE TRACKER ----
+// Runs once per frame, on the audio thread, off the finished marginal.
+//
+// ON THE AUDIO THREAD ON PURPOSE. The obvious place for this is @gfx,
+// where the picture already is -- and that would make the log a record of
+// when the window happened to be open. A log has to be true about the
+// take, not about whether anyone was watching it.
+//
+// THE PEAK IS NOT THE PITCH, AND THIS IS THE WHOLE PROBLEM. The marginal
+// of an SAI is a COMB: a periodic sound puts energy at its period and at
+// every multiple of it, and those teeth are near enough the same height
+// that which one is tallest is decided by noise. Taking the argmax
+// therefore reports a random submultiple of the pitch. Measured, in
+// tools/sai_verify.py, with argmax as the rule:
+//
+//     82 Hz -> +3 cents          196 Hz -> -2400 cents
+//    110 Hz ->  0 cents          294 Hz -> -2786 cents
+//    147 Hz -> +1 cents          392 Hz -> -2400 cents
+//
+// Not a bias. A coin flip that lands two octaves out above about 150 Hz.
+//
+// THE RULE THAT FIXES IT is the one YIN uses for the same reason: do not
+// take the biggest peak, take the FIRST peak that is nearly as big. The
+// shortest lag that clears 80% of the global maximum and is a local peak
+// is the fundamental, because every taller candidate beyond it is that
+// fundamental's own harmonic. Same six tones, same measurement: every one
+// inside 3 cents. The threshold is flat from 0.70 to 0.90, so 0.80 is a
+// middle and not a fitted constant.
+//
+// @cite decheveigne-kawahara-2002 -- first-peak-over-threshold, not argmax
+//
+// THE INTERPOLATION IS SEPARATE AND SMALLER. The lag axis is integer
+// samples, and at 94 Hz one sample is about 18 cents, so the peak bin
+// alone quantises pitch to a grid that coarsens as the pitch drops. A
+// parabola through the peak and its two neighbours takes that out --
+// worth about 1.4 cents at the bottom of the range. Only after BOTH of
+// these are the cents in the log worth writing down.
+
+// The tallest marginal value within +-1.5% of a target lag. The window
+// is a tuning tolerance, not a search: wide enough that a guitar's
+// intonation cannot walk a real tooth out of it, narrow enough that a
+// neighbouring semitone (600% of the window away) cannot walk in.
+function sai_wmax(target) local(c0, c1, i, v) (
+  c0 = max(floor(target * 0.985), 2);
+  c1 = min(ceil(target * 1.015), sai_w - 2);
+  c0 > c1 ? 0 : (
+    v = sai_mg[c0];
+    i = c0 + 1;
+    while(i <= c1 ? ((sai_mg[i] > v) ? (v = sai_mg[i]); i += 1; 1) : 0);
+    v;
+  );
+);
+
+// ---- MAJOR OR MINOR, ONLY WHEN CERTAIN ----
+// Speaks or stays silent; it is never allowed to guess. Validated on ten
+// labelled guitar takes (tools/ear_rig) -- majors, minors, an inversion
+// trap, a barre chord whose third the ear itself erased: with these
+// thresholds it showed the WRONG quality for zero frames of 4500. The
+// cost of zero is modesty: it labels the takes whose third is audible
+// (11-34% of their frames) and holds its tongue on the rest.
+//
+// The mechanism: relative to the tracked pitch's period T, a major third
+// puts energy at lags 4T/5 and 2T/5, a minor third at 5T/6 and 5T/12 --
+// and NO integer-multiple tooth of the root can land at any of the four,
+// so the root cannot testify about its own third. Three gates, all
+// measured, none guessed:
+//   evidence  max(e_maj, e_min) >= sai_q_ev * root tooth (a third exists)
+//   margin    |maj - min| >= sai_q_mt of the larger      (they disagree)
+//   hold      the same verdict for 174 ms straight       (it persists)
+// The two thresholds FOLLOW THE CHANNEL DENSITY, because they were
+// derived per ear: 0.25/0.15 at 83 channels, 0.20/0.20 at 42 -- each
+// the strictly-zero-wrong setting for its own ear on the take library.
+// A threshold validated on one ear proves nothing about the other; the
+// 83-channel pair let one wrong frame through at 42 before the split.
+// The hold is TIME, converted to frames in sai_design, so changing the
+// SEGMENT slider does not quietly change how sure the readout has to be.
+//
+// KNOWN LIMITS, on the record: a barre voicing's lone fretted third can
+// be erased entirely by the strobe blend (measured: the played A#3 read
+// NEGATIVE while a phantom B2 appeared), and an inverted chord aims the
+// probes at addresses the voicing never populated. Both failure modes
+// land in SILENCE under these gates, which is the designed outcome.
+function sai_quality(lag) local(e_maj, e_min, e_root, s, margin, big) (
+  e_maj = sai_wmax(lag * 0.8) + sai_wmax(lag * 0.4);
+  e_min = sai_wmax(lag * 5 / 6) + sai_wmax(lag * 5 / 12);
+  e_root = sai_wmax(lag);
+  big = max(abs(e_maj), abs(e_min));
+  s = 0;
+  max(e_maj, e_min) >= sai_q_ev * e_root && big > 0 ? (
+    margin = (e_maj - e_min) / big;
+    abs(margin) >= sai_q_mt ? s = margin > 0 ? 1 : -1;
+  );
+  s != 0 && s == sai_q_cur ? sai_q_run += 1
+                           : (sai_q_cur = s; sai_q_run = s != 0 ? 1 : 0);
+  sai_qual = (s != 0 && sai_q_run >= sai_q_hold) ? s : 0;
+);
+
+function sai_track() local(lo, hi, i, best, bi, pk, ym, y0, yp, den, d, lag,
+                           f, m, note, cents, k, tot, n, conf) (
+  sai_lgclr ? (
+    sai_lgclr = 0;
+    memset(sai_lgn, 0, LOG_N);
+    memset(sai_lgc, 0, LOG_N);
+  );
+
+  // 1 ms to 25 ms, the window the panel advertises. Below 1 ms the
+  // trigger's own lobe wins every time and everything reads as a
+  // whistle; above 25 ms the frame has run out of lag to look at.
+  lo = max(2, floor(srate * 0.001));
+  hi = min(sai_w - 2, floor(srate * 0.025));
+  best = -1; bi = -1; tot = 0; n = 0;
+  i = lo;
+  while(i <= hi ? (
+    tot += sai_mg[i];
+    n += 1;
+    sai_mg[i] > best ? (best = sai_mg[i]; bi = i;);
+    i += 1; 1;
+  ) : 0);
+
+  // A peak is only a pitch if it stands clear of the average lag. On
+  // noise and on silence the marginal is flat and nothing gets logged,
+  // which is the behaviour that makes the log worth believing.
+  conf = n > 0 && bi > lo && bi < hi && best > 1.6 * tot / n;
+
+  // Walk up from the short-lag end and stop at the first local peak that
+  // clears 80% of the tallest. That one is the fundamental; everything
+  // taller past it is its own harmonic wearing the fundamental's clothes.
+  conf ? (
+    pk = -1;
+    i = lo + 1;
+    while(i < hi && pk < 0 ? (
+      sai_mg[i] >= 0.80 * best && sai_mg[i] > sai_mg[i - 1]
+        && sai_mg[i] >= sai_mg[i + 1] ? pk = i;
+      i += 1; 1;
+    ) : 0);
+    pk > lo && pk < hi ? bi = pk;
+
+    ym = sai_mg[bi - 1]; y0 = sai_mg[bi]; yp = sai_mg[bi + 1];
+    den = ym - 2 * y0 + yp;
+    d = den != 0 ? 0.5 * (ym - yp) / den : 0;
+    d = min(max(d, -0.5), 0.5);
+    lag = bi + d;
+    f = srate / lag;
+    m = 69 + 12 * log(f / 440) / log(2);
+    note = floor(m + 0.5);
+    cents = (m - note) * 100;
+
+    sai_f0 = f;
+    sai_note = note;
+    sai_cents = cents;
+    sai_lag_est = lag;                       // the recognizer reads the
+    sai_m = m;                               // exact lag and log pitch,
+    sai_sal = tot > 0 ? best * n / tot : 0;  // not a re-derivation
+    sai_quality(lag);
+
+    // A note counts once it has held still. Three frames inside a
+    // quarter tone -- about 70 ms at the default hop -- which is short
+    // enough to catch a passing tone and long enough that a scoop
+    // through a pitch on the way somewhere else does not get filed as
+    // having been sung.
+    abs(m - sai_last_m) < 0.5 ? sai_hold += 1 : sai_hold = 0;
+    sai_last_m = m;
+
+    sai_hold >= 3 && note >= LOG_LO && note < LOG_LO + LOG_N ? (
+      k = note - LOG_LO;
+      sai_lgn[k] += 1;
+      sai_lgc[k] += cents;
+    );
+  ) : (
+    sai_hold = 0;
+    sai_f0 = 0;
+    sai_last_m = -999;
+    sai_q_cur = 0; sai_q_run = 0; sai_qual = 0;
+  );
+);
+
+// JSFX string literals are constants, so a ternary chain of them is how
+// you get a computed name out of @gfx without a string table.
+function note_name(pc) (
+  pc == 0  ? "C"  : pc == 1  ? "C#" : pc == 2  ? "D"  : pc == 3  ? "D#" :
+  pc == 4  ? "E"  : pc == 5  ? "F"  : pc == 6  ? "F#" : pc == 7  ? "G"  :
+  pc == 8  ? "G#" : pc == 9  ? "A"  : pc == 10 ? "A#" : "B";
+);
+
+// ---- THE NOTE LOG, DRAWN ----
+// Counts are FRAMES HELD, not onsets, and the panel reports them as
+// seconds. That is the more honest quantity for a voice: a note sung for
+// two seconds and a note passed through on the way somewhere else are
+// different events, and counting onsets would file them as the same one.
+//
+// The cents column is the MEAN deviation over every frame that note was
+// held. A singer who scoops into a note and settles will read near zero;
+// one who sits flat all take will read flat, which is the thing you would
+// actually want to know.
+//
+// WHAT THIS PANEL CANNOT TELL YOU, and does not pretend to: which octave.
+// The marginal is a comb, and an argmax over it can land on a subharmonic
+// tooth. If the take has two registers in it, the log will show both and
+// it is on you to know which is the singer and which is the arithmetic.
+function log_panel(px, py, pw, ph) local(i, cnt, mx, lo, hi, tot, x, y, bw,
+                                         bh, m, cents, secs, fps, bi, bv,
+                                         rows, hgt, lw) (
+  ui_fill(px, py, pw, ph, 0.06, 0.06, 0.08);
+
+  mx = 0; lo = -1; hi = -1; tot = 0;
+  i = 0;
+  loop(LOG_N,
+    cnt = sai_lgn[i];
+    cnt > 0 ? (
+      cnt > mx ? mx = cnt;
+      lo < 0 ? lo = i;
+      hi = i;
+      tot += cnt;
+    );
+    i += 1;
+  );
+  fps = max(srate / sai_hop, 1);
+
+  gfx_r = 0.78; gfx_g = 0.78; gfx_b = 0.82; gfx_a = 1;
+  gfx_x = px + 12; gfx_y = py + 8;
+  gfx_drawstr("NOTE LOG   ");
+  gfx_drawnumber(tot / fps, 1); gfx_drawstr(" s held   ");
+  lo >= 0 ? (
+    m = LOG_LO + lo;
+    gfx_drawstr("range ");
+    gfx_drawstr(note_name(m % 12)); gfx_drawnumber(floor(m / 12) - 1, 0);
+    gfx_drawstr(" to ");
+    m = LOG_LO + hi;
+    gfx_drawstr(note_name(m % 12)); gfx_drawnumber(floor(m / 12) - 1, 0);
+  ) : gfx_drawstr("nothing tracked yet");
+
+  // ---- CLEAR ----
+  // Sets a flag; the audio thread does the clearing inside sai_track(),
+  // where nothing else is touching the counters.
+  ui_pressed(px + pw - 90, py + 6, 78, 20) ? sai_lgclr = 1;
+  ui_toggle(px + pw - 90, py + 6, 78, 20, 0);
+  gfx_r = 0.85; gfx_g = 0.85; gfx_b = 0.88;
+  gfx_x = px + pw - 68; gfx_y = py + 10;
+  gfx_drawstr("CLEAR");
+
+  mx <= 0 ? (
+    gfx_r = 0.38; gfx_g = 0.40; gfx_b = 0.44;
+    gfx_x = px + 12; gfx_y = py + 40;
+    gfx_drawstr("Play something pitched. A note is filed once it has held");
+    gfx_x = px + 12; gfx_y = py + 56;
+    gfx_drawstr("still inside a quarter tone for three frames.");
+  ) : (
+    // ---- the range, as a keyboard's worth of bars ----
+    hgt = floor((ph - 40) * 0.42);
+    bw = max(3, floor((pw - 24) / max(hi - lo + 1, 1)));
+    i = lo;
+    while(i <= hi ? (
+      cnt = sai_lgn[i];
+      x = px + 12 + (i - lo) * bw;
+      cnt > 0 ? (
+        bh = max(2, (cnt / mx) * hgt);
+        ui_fill(x, py + 30 + hgt - bh, max(bw - 1, 2), bh, 0.24, 0.62, 0.72);
+      );
+      ((LOG_LO + i) % 12) == 0 ? (
+        gfx_r = 0.45; gfx_g = 0.48; gfx_b = 0.54;
+        gfx_x = x; gfx_y = py + 32 + hgt;
+        gfx_drawstr("C"); gfx_drawnumber(floor((LOG_LO + i) / 12) - 1, 0);
+      );
+      i += 1; 1;
+    ) : 0);
+
+    // ---- the list, most-held first ----
+    // Destructive selection out of a scratch copy: take the biggest, zero
+    // it, take the next. Eighty-five slots, ten passes -- cheaper to
+    // write and to read than a sort, and it cannot disagree with the
+    // histogram above it because both come off the same counts.
+    memcpy(sai_lgw, sai_lgn, LOG_N);
+    y = py + 30 + hgt + 20;
+    lw = pw - 24;
+    rows = 0;
+    while(
+      rows < 10 && y + 14 < py + ph ? (
+        bv = 0; bi = -1;
+        i = 0;
+        loop(LOG_N, sai_lgw[i] > bv ? (bv = sai_lgw[i]; bi = i;); i += 1;);
+        bi >= 0 ? (
+          sai_lgw[bi] = 0;
+          m = LOG_LO + bi;
+          cents = sai_lgc[bi] / bv;
+          secs = bv / fps;
+
+          gfx_r = 0.88; gfx_g = 0.90; gfx_b = 0.94;
+          gfx_x = px + 12; gfx_y = y;
+          gfx_drawstr(note_name(m % 12));
+          gfx_drawnumber(floor(m / 12) - 1, 0);
+
+          gfx_r = 0.66; gfx_g = 0.70; gfx_b = 0.76;
+          gfx_x = px + 58; gfx_y = y;
+          gfx_drawnumber(secs, 2); gfx_drawstr(" s");
+
+          gfx_x = px + 116; gfx_y = y;
+          cents >= 0 ? gfx_drawstr("+");
+          gfx_drawnumber(cents, 0); gfx_drawstr(" cents");
+
+          ui_fill(px + 196, y + 3, max((lw - 196) * bv / mx, 1), 7,
+                  0.24, 0.62, 0.72);
+          y += 15;
+          rows += 1; 1;
+        ) : 0;
+      ) : 0;
+    );
+  );
+);
+
+// ============================================================================
+//  MONTY -- the recognizer
+// ============================================================================
+//  Everything below runs off the committed marginal and image at frame
+//  boundaries, plus the hop-mean NAP. Nothing here touches the ear.
+
+function mty_reset_ev() (
+  memset(mty_ev, 0, MTY_NOBJ * MTY_NMAX);
+  memset(mty_E, 0, MTY_NOBJ);
+);
+
+function mty_clear(ob) (
+  mty_n[ob] = 0;
+  memset(mty_nodes + ob * MTY_NMAX * MTY_STRIDE, 0, MTY_NMAX * MTY_STRIDE);
+  memset(mty_ev + ob * MTY_NMAX, 0, MTY_NMAX);
+  mty_E[ob] = 0;
+);
+
+// The mean NAP at the membrane place of a frequency: walk the descending
+// pole ladder to the nearest channel, take the max of it and its two
+// neighbours -- audio_sm's `at()`, exactly.
+function mty_place_at(f) local(i, i0, i1, v) (
+  i = 0;
+  while(i < n_ch - 1 && pole_freqs[i] > f ? (i += 1; 1) : 0);
+  i > 0 && pole_freqs[i - 1] - f < f - pole_freqs[i] ? i -= 1;
+  i0 = max(i - 1, 0); i1 = min(i + 1, n_ch - 1);
+  v = nap_mean[i0];
+  nap_mean[i] > v ? v = nap_mean[i];
+  nap_mean[i1] > v ? v = nap_mean[i1];
+  v;
+);
+
+// ---- THE PERCEPT ----
+// One feature-at-location per salient frame. sai_track has already done
+// the honest part -- first-peak-over-threshold with the 1.6x salience
+// floor -- and stashed the exact lag; this adds the place centroid (the
+// image column at the winning lag, weighted over log2 CF so the answer
+// is in octaves) and timbre through the ear.
+function mty_percept() local(li, ch, w, sw, sc, f, h1, hv, k) (
+  p_ok = 0;
+  sai_f0 > 0 ? (
+    li = min(max(floor(sai_lag_est + 0.5), 1), sai_w - 2);
+    sw = 0; sc = 0;
+    ch = 0;
+    loop(n_ch,
+      w = max(sai_img[ch * sai_w + li], 0);
+      sw += w;
+      sc += w * c_lp[ch];
+      ch += 1;
+    );
+    p_place = sw > 0 ? sc / sw : c_lp[floor(n_ch / 2)];
+    p_m   = sai_m;
+    p_sal = sai_sal;
+    p_x   = -p_m * MTY_XPS;
+    p_y   = p_place * MTY_YPO;
+
+    f = sai_f0;
+    h1 = mty_place_at(f);
+    k = 0;
+    loop(4,
+      h1 > 0.000000000001 ? (
+        hv = max(mty_place_at((k + 2) * f), 0.000000000001);
+        p_tim[k] = min(max(log(hv / h1) / log(10), -2), 1);
+      ) : p_tim[k] = 0;
+      k += 1;
+    );
+    p_ok = 1;
+  );
+);
+
+// ---- LEARNING ----
+// Append with dedup, MTY_DEDUP in printed meters. A revisit inside the
+// radius refines the stored node by running average instead of minting a
+// twin -- so a held note converges instead of spending the whole graph.
+function mty_learn(ob) local(nb, i, n, dx, dy, best, bi, d2, h, k) (
+  n = mty_n[ob];
+  best = MTY_DEDUP * MTY_DEDUP; bi = -1;
+  i = 0;
+  loop(n,
+    nb = mty_nodes + (ob * MTY_NMAX + i) * MTY_STRIDE;
+    dx = -nb[0] * MTY_XPS - p_x;
+    dy = nb[1] * MTY_YPO - p_y;
+    d2 = dx * dx + dy * dy;
+    d2 < best ? (best = d2; bi = i;);
+    i += 1;
+  );
+  bi >= 0 ? (
+    nb = mty_nodes + (ob * MTY_NMAX + bi) * MTY_STRIDE;
+    h = nb[7];
+    nb[0] = (nb[0] * h + p_m) / (h + 1);
+    nb[1] = (nb[1] * h + p_place) / (h + 1);
+    nb[2] = (nb[2] * h + p_sal) / (h + 1);
+    k = 0;
+    loop(4, nb[3 + k] = (nb[3 + k] * h + p_tim[k]) / (h + 1); k += 1;);
+    nb[7] = h + 1;
+  ) : n < MTY_NMAX ? (
+    nb = mty_nodes + (ob * MTY_NMAX + n) * MTY_STRIDE;
+    nb[0] = p_m; nb[1] = p_place; nb[2] = p_sal;
+    k = 0;
+    loop(4, nb[3 + k] = p_tim[k]; k += 1;);
+    nb[7] = 1;
+    mty_n[ob] = n + 1;
+  );
+);
+
+// ---- FEATURE MATCH ----
+// Per-feature quadratic falloff to zero at the tolerance, weighted mean.
+// Tolerances are the Python's spirit at this frame's units: 0.7 semis of
+// pitch (a flat number of cents everywhere), a third of an octave of
+// place, 0.45 of a log10 timbre ratio, salience weak. All scale with
+// the TOLERANCE knob.
+function mty_fs(nb) local(ts, wp, d, kp, kpl, kt, ks, k, tol) (
+  ts = slider13;
+  wp = slider12;
+
+  d = abs(p_m - nb[0]); tol = 0.7 * ts;
+  kp = d >= tol ? 0 : 1 - (d / tol) * (d / tol);
+
+  d = abs(p_place - nb[1]); tol = 0.35 * ts;
+  kpl = d >= tol ? 0 : 1 - (d / tol) * (d / tol);
+
+  kt = 0; tol = 0.45 * ts;
+  k = 0;
+  loop(4,
+    d = abs(p_tim[k] - nb[3 + k]);
+    kt += d >= tol ? 0 : 1 - (d / tol) * (d / tol);
+    k += 1;
+  );
+  kt *= 0.25;
+
+  d = abs(p_sal - nb[2]); tol = 2.0 * ts;
+  ks = d >= tol ? 0 : 1 - (d / tol) * (d / tol);
+
+  (wp * kp + kpl + kt + 0.25 * ks) / (wp + 2.25);
+);
+
+// ---- THE MATCH WALK ----
+// The evidence recurrence, amortized like the SAI's own channel walk: a
+// few nodes per sample across the hop, so the frame's 70k node-pair scans
+// never land in one @sample call. Aborting an unfinished walk when the
+// next frame arrives (possible only at tiny segments with all graphs
+// full) drops that frame's UPDATE, never corrupts state -- the leak
+// carries last frame's evidence and mty_dropped keeps the count honest.
+function mty_start_match() local(gap) (
+  mw_active ? (mty_dropped += 1; mw_active = 0;);
+  gap = mty_gapf > floor(1.0 * srate / sai_hop);   // 1 s of silence breaks
+  mw_seed = !lp_valid || gap;                      // the path
+  mw_dx = p_x - lp_x;
+  mw_dy = p_y - lp_y;
+  lp_x = p_x; lp_y = p_y; lp_valid = 1; mty_gapf = 0;
+  mw_ob = 0; mw_ni = 0; mw_active = 1;
+);
+
+function mty_verdict() local(ob, e) (
+  mty_best = -1; mty_sec = -1; mty_bestE = 0; mty_secE = 0;
+  ob = 0;
+  loop(MTY_NOBJ,
+    mty_n[ob] > 0 ? (
+      e = mty_E[ob] * (1 - slider11);      // normalize the compounding
+      e > mty_bestE ? (
+        mty_secE = mty_bestE; mty_sec = mty_best;
+        mty_bestE = e; mty_best = ob;
+      ) : e > mty_secE ? (mty_secE = e; mty_sec = ob;);
+    );
+    ob += 1;
+  );
+);
+
+function mty_match_step(kmax) local(k, n, i, nb, fs, pred, tx, ty, j, jb,
+                                    dx, dy, r2, ev, ob) (
+  r2 = MTY_R * slider13; r2 *= r2;
+  k = 0;
+  while(k < kmax && mw_active ? (
+    ob = mw_ob;
+    ob >= MTY_NOBJ ? (
+      mty_verdict();
+      mw_active = 0;
+    ) : mty_n[ob] == 0 ? (
+      mw_ob += 1;
+    ) : (
+      mw_ni == 0 ? (
+        memcpy(mty_evp, mty_ev + ob * MTY_NMAX, mty_n[ob]);
+        mty_E[ob] = 0;
+      );
+      n = mty_n[ob];
+      i = mw_ni;
+      nb = mty_nodes + (ob * MTY_NMAX + i) * MTY_STRIDE;
+      fs = mty_fs(nb);
+      mw_seed ? (
+        ev = fs;
+      ) : (
+        // hypothesis: the sound is at node i now, so one displacement
+        // ago it was at loc(i) - d -- the best old evidence within R
+        // of that address is the path being continued
+        tx = -nb[0] * MTY_XPS - mw_dx;
+        ty = nb[1] * MTY_YPO - mw_dy;
+        pred = 0;
+        j = 0;
+        loop(n,
+          mty_evp[j] > pred ? (
+            jb = mty_nodes + (ob * MTY_NMAX + j) * MTY_STRIDE;
+            dx = -jb[0] * MTY_XPS - tx;
+            dy = jb[1] * MTY_YPO - ty;
+            dx * dx + dy * dy < r2 ? pred = mty_evp[j];
+          );
+          j += 1;
+        );
+        ev = slider11 * pred + fs;
+      );
+      mty_ev[ob * MTY_NMAX + i] = ev;
+      ev > mty_E[ob] ? mty_E[ob] = ev;
+      mw_ni += 1;
+      mw_ni >= n ? (mw_ni = 0; mw_ob += 1;);
+    );
+    k += 1; 1;
+  ) : 0);
+);
+
+// Silence: no percept, no testimony -- just the leak, everywhere.
+function mty_silence() local(i) (
+  i = 0;
+  loop(MTY_NOBJ * MTY_NMAX, mty_ev[i] *= slider14; i += 1;);
+  i = 0;
+  loop(MTY_NOBJ, mty_E[i] *= slider14; i += 1;);
+  mty_gapf += 1;
+  mty_verdict();
+);
+
+p_tim = nap_mean + MAX_CH;   // 4 slots of percept timbre, top of the region
+
+// CHANNEL DENSITY IS A MODEL PARAMETER, NOT A HACK. The reference steps
+// the pole ladder down by HALF an ERB, which oversamples place so the
+// AGC's spatial smoothing has neighbours to lean on. A whole-ERB step
+// lands one channel per critical band -- the granularity psychoacoustics
+// actually measures -- and since every per-sample loop in the plugin is
+// O(n_ch), it halves the entire audio-thread cost. The picture loses
+// vertical resolution and the AGC couples a little more coarsely;
+// nothing else changes, and n_ch stays DERIVED, never chosen.
+erb_per_step = slider10 >= 0.5 ? 1.0 : 0.5;
+sai_q_ev = slider10 >= 0.5 ? 0.20 : 0.25;
+sai_q_mt = slider10 >= 0.5 ? 0.20 : 0.15;
+
+build_poles();
+design();
+design_ihc();
+design_agc();
+car_reset();
+
+sai_lag_ms = slider2;
+sai_seg    = slider3;
+sai_ntrig  = slider4;
+sai_log    = slider6 >= 0.5;
+sai_alloc();
+sai_design();
+
+// The recognizer's transient state. THE GRAPHS ARE NOT TOUCHED HERE:
+// @init re-runs on every transport start, and a learned object must
+// survive pressing play -- the same rule the note log lives by. Fresh
+// loads get zeroed memory from the host; saved sessions get @serialize.
+mty_reset_ev();
+lp_valid = 0;
+mty_gapf = 99999;
+mw_active = 0;
+memset(nap_acc, 0, MAX_CH);
+nap_k = 0;
+
+// The change-detect mirrors, seeded consistent with the sliders they
+// watch -- the same trap lms_carfac.jsfx documents for its monitor trim,
+// where a control left at its default never fires its own recompute.
+sai_last_lag = slider2;
+sai_last_seg = slider3;
+sai_last_nt  = slider4;
+sai_last_log = slider6;
+sai_last_dens = slider10;
+
+@slider
+
+// A redesign moves sai_w, sai_ring and every offset derived from them,
+// and @sample may be halfway through walking the channels of a frame when
+// the UI thread arrives here. Changing the strides underneath that walk
+// would leave the remaining channels reading a row that has moved -- a
+// torn image at best, and reads past the reservation at worst.
+//
+// So @slider RAISES A FLAG and touches nothing else. The audio thread
+// does the redesign itself, at a frame boundary, which is the one instant
+// in the hop when no channel is in flight.
+(slider2 != sai_last_lag || slider3 != sai_last_seg
+ || slider4 != sai_last_nt || slider6 != sai_last_log
+ || slider10 != sai_last_dens) ? (
+  sai_last_lag = slider2;
+  sai_last_seg = slider3;
+  sai_last_nt  = slider4;
+  sai_last_log = slider6;
+  sai_last_dens = slider10;
+  sai_dirty = 1;
+);
+
+@sample
+
+// spl0 and spl1 are never written. The ear is a TAP -- what comes out of
+// this plugin is what went into it, so the picture and your ears are
+// aimed at the same object and a bad-sounding render is never this
+// plugin's fault.
+
+slider1 < 0.5 ? (
+  // One cochlea, fed the sum of the two ears. Not two cochleas: the
+  // binaural SAI is a different object with a cross-correlation axis,
+  // and pretending a mono downmix is one would be a lie in the shape of
+  // a feature.
+  //
+  // ear_step is car_step + ihc_step + the rectified ring write in one
+  // walk -- see its comment for why that is bit-identical and what it
+  // saves. The ring takes the NAP or the raw membrane per slider7; the
+  // rectification is because the image is built out of a firing RATE,
+  // which has no sign, and a trigger search over a signed waveform
+  // would happily strobe on troughs -- half the strobes landing half a
+  // period out, which is exactly the octave error the SAI exists not
+  // to make.
+  ear_step((spl0 + spl1) * 0.5, slider7 < 0.5);
+
+  // The loop closes here, and only when stage 0 actually updated --
+  // once every 8 samples, not every sample.
+  slider5 >= 0.5 ? 0 : (agc_step() ? close_agc_loop(););
+
+  sai_wp += 1; sai_wp >= sai_ring ? sai_wp = 0;
+  nap_k += 1;
+
+  sai_k += 1;
+  sai_k >= sai_hop ? (
+    sai_dirty ? (
+      // Nothing is in flight at a frame boundary, so a pending redesign
+      // happens here or not at all. sai_design() resets the ring, which
+      // costs one frame of image -- cheap, and the alternative is
+      // reinterpreting old samples under new strides.
+      sai_dirty = 0;
+
+      // A density change rebuilds the whole ear: new pole ladder, new
+      // coefficients, new AGC spatial filters, and a fresh allocation
+      // because every SAI stride is n_ch-sized. Expensive, audible as
+      // one dropped frame, and only ever caused by a human clicking a
+      // button that says it changes the number of channels.
+      (slider10 >= 0.5 ? 1.0 : 0.5) != erb_per_step ? (
+        erb_per_step = slider10 >= 0.5 ? 1.0 : 0.5;
+        sai_q_ev = slider10 >= 0.5 ? 0.20 : 0.25;
+        sai_q_mt = slider10 >= 0.5 ? 0.20 : 0.15;
+        build_poles();
+        design();
+        design_ihc();
+        design_agc();
+        car_reset();
+        sai_alloc();
+      );
+
+      sai_lag_ms = slider2;
+      sai_seg    = slider3;
+      sai_ntrig  = slider4;
+      sai_log    = slider6 >= 0.5;
+      sai_design();
+    ) : (
+      sai_k = 0;
+      // LATCH THE READ ORIGIN. Every channel of this frame measures from
+      // here no matter how late in the hop it gets walked, which is the
+      // whole reason the ring carries a spare hop. Without this the
+      // channels would each see their own slice of time and the image
+      // would shear diagonally with place.
+      sai_r0 = sai_wp - sai_buf;
+      sai_r0 < 0 ? sai_r0 += sai_ring;
+      sai_ch = 0;
+      sai_busy = 1;
+    );
+  );
+
+  // ---- the frame, a few channels at a time ----
+  // sai_lim is where the walk SHOULD have got to by this point in the
+  // hop. Integer arithmetic on both sides, so the last sample of the hop
+  // always lands exactly on n_ch and a frame is never left half-built.
+  sai_busy ? (
+    sai_lim = floor((sai_k + 1) * n_ch / sai_hop);
+    while(sai_ch < sai_lim ? (sai_stab_ch(sai_ch); sai_ch += 1; 1) : 0);
+
+    // The last channel of the frame is where the marginal becomes a whole
+    // number rather than a partial sum, so it is the only instant the
+    // tracker is allowed to look at it. Commit, clear the accumulator for
+    // the next frame, then track.
+    sai_ch >= n_ch ? (
+      sai_busy = 0;
+      memcpy(sai_mg, sai_mgw, sai_w);
+      memset(sai_mgw, 0, sai_w);
+      sai_track();
+
+      // ---- MONTY, once per frame ----
+      // Commit the hop-mean NAP (the timbre pathway), then one percept,
+      // then: learning if a slot is armed, and the match walk -- or the
+      // silence leak when the ear had nothing to vouch for.
+      nap_k > 0 ? (
+        mty_i = 0;
+        loop(n_ch,
+          nap_mean[mty_i] = nap_acc[mty_i] / nap_k;
+          nap_acc[mty_i] = 0;
+          mty_i += 1;
+        );
+        nap_k = 0;
+      );
+      mty_percept();
+      p_ok ? (
+        slider15 >= 1 && slider15 <= MTY_NOBJ ? mty_learn(slider15 - 1);
+        mty_start_match();
+      ) : mty_silence();
+    );
+  );
+
+  // the amortized match walk: 8 nodes per sample keeps the worst frame
+  // (8 full graphs) inside half a minimum hop, and a typical session's
+  // few dozen nodes finish in a handful of samples
+  mw_active ? mty_match_step(8);
+);
+
+
+// ============================================================================
+//  @gfx -- THE IMAGE
+// ============================================================================
+//  Place against LAG. Every row is one stage of the cascade, top row the
+//  base where sound enters, bottom row the apex. Left edge is the trigger
+//  itself, lag zero. Brightness is how much of the nerve's output keeps
+//  landing at that delay after that trigger.
+//
+//  HOW TO READ IT. A pure tone gives horizontal stripes only in the
+//  channels near its own place, repeating along lag at its period. A vowel
+//  or a guitar note gives a VERTICAL ridge running down most of the
+//  picture, standing at one lag, because every channel that resolves a
+//  harmonic strobes on the same fundamental period. Noise gives a bright
+//  left edge and nothing else -- it triggers fine, it just never triggers
+//  on the same thing twice. Silence gives the picture fading out, which is
+//  the alpha fallback in sai_stab_ch doing its job.
+//
+//  THE MARGINAL UNDERNEATH is the image summed down every channel, which
+//  is the closest thing here to "how much does the whole ear think this
+//  period is real". Its peak, searched between 1 ms and 25 ms, is the
+//  pitch readout. That search range is stated on screen rather than
+//  hidden, because the reading is only true inside it: below 1 ms the
+//  trigger's own lobe dominates and every sound would read as a very high
+//  pitch, and above 25 ms the frame runs out.
+//
+//  THE PICTURE AUTO-SCALES AND THE MODEL DOES NOT. g_norm tracks the
+//  brightest cell with a slow decay, so a quiet passage brightens up
+//  rather than vanishing. That is a display convenience only -- nothing
+//  in it is fed back, and the AGC in the cascade is the only gain control
+//  that is part of the ear.
+//
+//  THREAD SAFETY, same rule as lms_carfac.jsfx: @gfx runs on the UI
+//  thread, every JSFX variable is global, so nothing below writes a name
+//  the audio path uses. The cochlea's `ch`, and every sai_ name except
+//  sai_marg and the read-only geometry, are untouched here. A repaint
+//  landing mid-frame can tear the picture; it cannot corrupt the model.
+// ============================================================================
+
+@gfx 780 660
+
+g_img_w != SAI_NDMAX ? (
+  gfx_setimgdim(0, SAI_NDMAX, MAX_CH);
+  g_img_w = SAI_NDMAX;
+);
+
+gfx_setfont(1, "Arial", 11);
+ui_fill(0, 0, gfx_w, gfx_h, 0.05, 0.05, 0.07);
+
+ghdr = 24;
+gctl = 116;
+gmrg = 62;
+gmty = 172;
+gl   = 52;
+gvw  = max(gfx_w - gl - 10, 16);
+gph  = max(gfx_h - ghdr - gmrg - gmty - gctl, 40);
+gy0  = ghdr;
+gmy  = gy0 + gph;
+gmyy = gmy + gmrg;
+gsy  = gmyy + gmty;
+
+g_gain = pow(10, slider8 / 20);
+g_norm <= 0 ? g_norm = 1;
+
+// The image costs a pass over 180000 cells and the log costs nothing, so
+// the whole picture is skipped rather than drawn and covered up. Switching
+// to the log is a real reduction in load, not a change of wallpaper.
+slider9 < 0.5 ? (
+
+// ---- the image ----
+// The normalisation uses LAST frame's peak, which is why the picture is
+// drawn before g_norm is updated -- one frame of lag in a display that
+// repaints thirty times a second, against a second pass over 180000 cells
+// to avoid it.
+gpk = 0;
+gfx_dest = 0;
+gc = 0;
+loop(n_ch,
+  g_row = sai_img + gc * sai_w;
+  gj = 0;
+  loop(sai_nd,
+    // Max, not mean, inside a display bin. At the long-lag end of a log
+    // axis one column covers twenty lag samples, and a ridge one sample
+    // wide is still a ridge -- averaging would erase exactly the feature
+    // the picture exists to show.
+    gi = sai_dlo[gj];
+    ghi = sai_dhi[gj];
+    gv = 0;
+    while(gi < ghi ? ((g_row[gi] > gv) ? (gv = g_row[gi]); gi += 1; 1) : 0);
+    gv > gpk ? gpk = gv;
+    ramp(gv * g_gain / g_norm);
+    gfx_x = gj; gfx_y = gc;
+    gfx_setpixel(gfx_r, gfx_g, gfx_b);
+    gj += 1;
+  );
+  gc += 1;
+);
+gfx_dest = -1;
+
+// The marginal shown is the TRACKER'S marginal, binned down -- a true sum
+// over place at full lag resolution, not a sum of the per-bin maxima the
+// picture is drawn from. So the strip under the image is the same
+// evidence the note log is built from, and the ridge you see is the ridge
+// that got logged.
+gj = 0;
+loop(sai_nd,
+  gi = sai_dlo[gj];
+  ghi = sai_dhi[gj];
+  gv = 0;
+  while(gi < ghi ? ((sai_mg[gi] > gv) ? (gv = sai_mg[gi]); gi += 1; 1) : 0);
+  sai_marg[gj] = gv;
+  gj += 1;
+);
+g_norm = max(gpk, g_norm * 0.94);
+g_norm <= 0.000000001 ? g_norm = 0.000000001;
+
+gfx_blit(0, 1, 0, 0, 0, sai_nd, n_ch, gl, gy0, gvw, gph);
+
+// ---- place scale, off the cascade's own pole ladder ----
+gfx_r = 0.52; gfx_g = 0.56; gfx_b = 0.58; gfx_a = 1;
+gi = 0;
+loop(8,
+  gc = floor(gi * (n_ch - 1) / 7);
+  gy = gy0 + min(gc * gph / n_ch, gph - 11);
+  gfx_x = 4; gfx_y = gy;
+  pole_freqs[gc] >= 1000 ? (
+    gfx_drawnumber(pole_freqs[gc] / 1000, 1); gfx_drawstr("k");
+  ) : gfx_drawnumber(pole_freqs[gc], 0);
+  gi += 1;
+);
+
+// ---- the marginal ----
+ui_fill(gl, gmy, gvw, gmrg, 0.07, 0.07, 0.09);
+gmax = 0;
+gi = 0;
+loop(sai_nd, gmax = max(gmax, sai_marg[gi]); gi += 1;);
+gmax <= 0 ? gmax = 1;
+
+gbw = max(1, gvw / sai_nd);
+gi = 0;
+loop(sai_nd,
+  gx = gl + gi * gvw / sai_nd;
+  gh = (sai_marg[gi] / gmax) * (gmrg - 14);
+  ui_fill(gx, gmy + gmrg - 12 - gh, gbw, gh, 0.24, 0.62, 0.72);
+  gi += 1;
+);
+
+// ---- octave grid, drawn in Hz because lag is a period ----
+gfx_setfont(1, "Arial", 10);
+gt = 0;
+loop(6,
+  gf = 40 * pow(2, gt);
+  gls = srate / gf;
+  gi = 0; gcol = -1;
+  while(gi < sai_nd ? (sai_dlo[gi] <= gls ? (gcol = gi; gi += 1; 1) : 0) : 0);
+  gcol >= 0 && gcol < sai_nd ? (
+    gx = gl + gcol * gvw / sai_nd;
+    gfx_r = 0.30; gfx_g = 0.32; gfx_b = 0.38; gfx_a = 1;
+    gfx_rect(gx, gmy, 1, gmrg - 12);
+    gfx_r = 0.48; gfx_g = 0.52; gfx_b = 0.58;
+    gfx_x = gx + 3; gfx_y = gmy + gmrg - 11;
+    gfx_drawnumber(gf, 0); gfx_drawstr(" Hz");
+  );
+  gt += 1;
+);
+gfx_setfont(1, "Arial", 11);
+
+// ---- where the tracker landed ----
+// Read, not recomputed. sai_track() already did this on the audio thread
+// at full lag resolution with the parabola on it; doing it again here off
+// the binned copy would draw a line in a slightly different place from
+// the number beside it and from the note in the log, which is the sort of
+// disagreement that costs an afternoon.
+ghas = sai_f0 > 0;
+ghas ? (
+  gf0 = sai_f0;
+  gls = srate / gf0;
+  gi = 0; gcol = 0;
+  while(gi < sai_nd ? (sai_dlo[gi] <= gls ? (gcol = gi; gi += 1; 1) : 0) : 0);
+  gx = gl + gcol * gvw / sai_nd;
+  gfx_r = 1.0; gfx_g = 0.85; gfx_b = 0.35; gfx_a = 0.55;
+  gfx_rect(gx, gy0, 1, gph + gmrg - 12);
+  gfx_a = 1;
+);
+
+) : (
+  ghas = sai_f0 > 0;
+  gf0 = sai_f0;
+  log_panel(0, gy0, gfx_w, gsy - gy0);
+);
+
+// ---- header ----
+gfx_r = 0.78; gfx_g = 0.78; gfx_b = 0.82; gfx_a = 1;
+gfx_x = 6; gfx_y = 6;
+gfx_drawstr("STABILIZED AUDITORY IMAGE   place x lag   ");
+gfx_drawnumber(n_ch, 0); gfx_drawstr(" x ");
+gfx_drawnumber(sai_w, 0); gfx_drawstr(" @ ");
+gfx_drawnumber(srate / sai_hop, 0); gfx_drawstr(" fps");
+
+// The note is shown next to the frequency, never instead of it. Hz is
+// what was measured; the note name is an interpretation laid over it, and
+// the cents are how far the interpretation had to stretch.
+//
+// The quality readout to its left is silent almost always, on purpose --
+// it has three gates and 174 ms of agreement to clear, and on the
+// validation takes it never once spoke wrongly. When it says MAJOR, the
+// ear heard the third. When it says nothing, it did not, and chords
+// whose third is buried in doublings genuinely sound like that too.
+ghas && sai_qual != 0 ? (
+  sai_qual > 0 ? (gfx_r = 1.0; gfx_g = 0.72; gfx_b = 0.30;)
+               : (gfx_r = 0.55; gfx_g = 0.70; gfx_b = 1.0;);
+  gfx_x = gfx_w - 330; gfx_y = 6;
+  gfx_drawstr(sai_qual > 0 ? "MAJOR" : "MINOR");
+);
+ghas ? (
+  gfx_r = 1.0; gfx_g = 0.85; gfx_b = 0.35;
+  gfx_x = gfx_w - 250; gfx_y = 6;
+  gfx_drawstr("PITCH  ");
+  gfx_drawnumber(gf0, 1); gfx_drawstr(" Hz   ");
+  gfx_drawstr(note_name(sai_note % 12));
+  gfx_drawnumber(floor(sai_note / 12) - 1, 0);
+  gfx_drawstr("  ");
+  sai_cents >= 0 ? gfx_drawstr("+");
+  gfx_drawnumber(sai_cents, 0); gfx_drawstr(" cents");
+) : (
+  gfx_r = 0.38; gfx_g = 0.40; gfx_b = 0.44;
+  gfx_x = gfx_w - 250; gfx_y = 6;
+  gfx_drawstr("PITCH  --");
+);
+
+// ============================================================================
+//  the MONTY strip
+// ============================================================================
+//  Thread rule, same as everywhere: this reads the recognizer's outputs
+//  and writes only sliders -- except CLR, which wipes one slot's graph.
+//  A wipe racing the match walk is benign by construction: the walker
+//  re-reads the node count every step, so at worst one stale evidence
+//  write lands inside the slot being emptied and the next frame eats it.
+ui_fill(0, gmyy, gfx_w, gmty, 0.06, 0.06, 0.09);
+ui_fill(0, gmyy, gfx_w, 1, 0.24, 0.62, 0.72);
+
+// verdict header: a standing opinion, never a terminal state
+gfx_x = 12; gfx_y = gmyy + 7;
+gmarm = floor(slider15 + 0.5);
+mty_best >= 0 && mty_bestE > 0.30 ? (
+  mty_secE > 0.75 * mty_bestE && mty_sec >= 0 ? (
+    gfx_r = 1.0; gfx_g = 0.72; gfx_b = 0.30;
+    gfx_drawstr("MONTY   TORN between ");
+    gfx_drawnumber(mty_best + 1, 0);
+    gfx_drawstr(" and ");
+    gfx_drawnumber(mty_sec + 1, 0);
+    gfx_drawstr("  -- disagreement, no verdict");
+  ) : (
+    gfx_r = 0.35; gfx_g = 0.95; gfx_b = 0.55;
+    gfx_drawstr("MONTY   HEARING  OBJECT ");
+    gfx_drawnumber(mty_best + 1, 0);
+    gfx_drawstr("   support ");
+    gfx_drawnumber(mty_bestE * 100, 0); gfx_drawstr("%");
+    mty_sec >= 0 ? (
+      gfx_r = 0.50; gfx_g = 0.54; gfx_b = 0.58;
+      gfx_drawstr("    next: obj ");
+      gfx_drawnumber(mty_sec + 1, 0); gfx_drawstr(" at ");
+      gfx_drawnumber(mty_secE * 100, 0); gfx_drawstr("%");
+    );
+  );
+) : (
+  gfx_r = 0.44; gfx_g = 0.47; gfx_b = 0.52;
+  gfx_drawstr(gmarm >= 1 ? "MONTY   learning..." : "MONTY   listening...");
+);
+mty_dropped > 0 ? (
+  gfx_r = 0.55; gfx_g = 0.40; gfx_b = 0.30;
+  gfx_x = gfx_w - 150; gfx_y = gmyy + 7;
+  gfx_drawstr("dropped ");
+  gfx_drawnumber(mty_dropped, 0);
+);
+
+// eight slots: nodes held, LEARN arm, CLR (armed slots only), evidence
+gmr = 0;
+loop(MTY_NOBJ,
+  gmyr = gmyy + 26 + gmr * 18;
+  gmon = gmarm == gmr + 1;
+
+  gmon ? ui_fill(0, gmyr - 1, gfx_w, 17, 0.16, 0.08, 0.08);
+
+  gfx_r = 0.78; gfx_g = 0.78; gfx_b = 0.82; gfx_a = 1;
+  gfx_x = 12; gfx_y = gmyr + 2;
+  gfx_drawnumber(gmr + 1, 0);
+
+  gfx_r = 0.50; gfx_g = 0.54; gfx_b = 0.58;
+  gfx_x = 30; gfx_y = gmyr + 2;
+  gfx_drawnumber(mty_n[gmr], 0);
+
+  // LEARN: arm this slot (writes the slider, so it can also be automated)
+  ui_pressed(72, gmyr, 56, 15) ? (
+    slider15 = gmon ? 0 : gmr + 1;
+    slider_automate(slider15);
+  );
+  ui_toggle(72, gmyr, 56, 15, gmon);
+  gmon ? (gfx_r = 1.0; gfx_g = 0.55; gfx_b = 0.40;)
+       : (gfx_r = 0.70; gfx_g = 0.74; gfx_b = 0.78;);
+  gfx_x = 79; gfx_y = gmyr + 2;
+  gfx_drawstr(gmon ? "ARMED" : "LEARN");
+
+  // CLR responds only while its slot is armed -- an accidental click on
+  // a resting row cannot wipe a session's object
+  gmon ? (
+    ui_pressed(134, gmyr, 36, 15) ? mty_clear(gmr);
+    ui_toggle(134, gmyr, 36, 15, 0);
+    gfx_r = 0.80; gfx_g = 0.45; gfx_b = 0.40;
+    gfx_x = 141; gfx_y = gmyr + 2;
+    gfx_drawstr("CLR");
+  );
+
+  // the evidence bar, normalized so a perfect steady match reads 100
+  gme = min(max(mty_E[gmr] * (1 - slider11), 0), 1);
+  gmbw = gfx_w - 196 - 60;
+  ui_fill(184, gmyr + 2, gmbw, 11, 0.10, 0.10, 0.13);
+  gme > 0 && mty_n[gmr] > 0 ? (
+    gmr == mty_best && mty_bestE > 0.30 ?
+      ui_fill(184, gmyr + 2, gmbw * gme, 11, 0.20, 0.62, 0.38)
+    : ui_fill(184, gmyr + 2, gmbw * gme, 11, 0.24, 0.42, 0.58);
+  );
+  ui_border(184, gmyr + 2, gmbw, 11);
+  mty_n[gmr] > 0 ? (
+    gfx_r = 0.60; gfx_g = 0.64; gfx_b = 0.68;
+    gfx_x = 190 + gmbw; gfx_y = gmyr + 2;
+    gfx_drawnumber(gme * 100, 0);
+  );
+
+  gmr += 1;
+);
+
+// ---- control strip ----
+ui_fill(0, gsy, gfx_w, gfx_h - gsy, 0.08, 0.08, 0.11);
+ui_fill(0, gsy, gfx_w, 1, 0.60, 0.47, 0.21);
+
+gsw = floor((gfx_w - 24 - 36) / 4);
+gs1 = 12;
+gs2 = gs1 + gsw + 12;
+gs3 = gs2 + gsw + 12;
+gs4 = gs3 + gsw + 12;
+gsly = gsy + 26;
+
+gfx_r = 0.78; gfx_g = 0.78; gfx_b = 0.82;
+gfx_x = gs1; gfx_y = gsy + 8;
+gfx_drawstr("MAX LAG  "); gfx_drawnumber(slider2, 0); gfx_drawstr(" ms");
+gfx_x = gs2; gfx_y = gsy + 8;
+gfx_drawstr("SEGMENT  "); gfx_drawnumber(slider3, 0);
+gfx_x = gs3; gfx_y = gsy + 8;
+gfx_drawstr("TRIGGERS  "); gfx_drawnumber(slider4, 0);
+gfx_x = gs4; gfx_y = gsy + 8;
+gfx_drawstr("DISPLAY GAIN  "); gfx_drawnumber(slider8, 0); gfx_drawstr(" dB");
+
+// Quantised on the way out of the bar, not on the way in. The segment is
+// a buffer length and the trigger count is a loop count -- a bar that
+// returned 511.4 would redesign the SAI on every pixel of a drag.
+gv = floor(ui_bar(gs1, gsly, gsw, 10, slider2, 10, 60) + 0.5);
+gv != slider2 ? (slider2 = gv; slider_automate(slider2););
+gv = floor(ui_bar(gs2, gsly, gsw, 10, slider3, 128, 2048) / 128 + 0.5) * 128;
+gv != slider3 ? (slider3 = gv; slider_automate(slider3););
+gv = floor(ui_bar(gs3, gsly, gsw, 10, slider4, 1, 8) + 0.5);
+gv != slider4 ? (slider4 = gv; slider_automate(slider4););
+gv = floor(ui_bar(gs4, gsly, gsw, 10, slider8, -20, 60) + 0.5);
+gv != slider8 ? (slider8 = gv; slider_automate(slider8););
+
+gby = gsy + 58;
+gtw = 118;
+gtx = 12;
+
+ui_pressed(gtx, gby, gtw, 22) ? (
+  slider6 = 1 - (slider6 >= 0.5); slider_automate(slider6);
+);
+ui_toggle(gtx, gby, gtw, 22, slider6 >= 0.5);
+gfx_r = 0.88; gfx_g = 0.90; gfx_b = 0.94;
+gfx_x = gtx + 11; gfx_y = gby + 6;
+gfx_drawstr(slider6 >= 0.5 ? "LOG lag" : "LINEAR lag");
+
+gtx += gtw + 10;
+ui_pressed(gtx, gby, gtw, 22) ? (
+  slider7 = 1 - (slider7 >= 0.5); slider_automate(slider7);
+);
+ui_toggle(gtx, gby, gtw, 22, slider7 < 0.5);
+gfx_r = 0.88; gfx_g = 0.90; gfx_b = 0.94;
+gfx_x = gtx + 11; gfx_y = gby + 6;
+gfx_drawstr(slider7 < 0.5 ? "NAP  nerve" : "BM  membrane");
+
+gtx += gtw + 10;
+ui_pressed(gtx, gby, gtw, 22) ? (
+  slider5 = 1 - (slider5 >= 0.5); slider_automate(slider5);
+);
+ui_toggle(gtx, gby, gtw, 22, slider5 < 0.5);
+gfx_r = 0.88; gfx_g = 0.90; gfx_b = 0.94;
+gfx_x = gtx + 11; gfx_y = gby + 6;
+gfx_drawstr(slider5 < 0.5 ? "AGC closed" : "AGC open");
+
+gtx += gtw + 10;
+ui_pressed(gtx, gby, gtw, 22) ? (
+  slider1 = 1 - (slider1 >= 0.5); slider_automate(slider1);
+);
+ui_toggle(gtx, gby, gtw, 22, slider1 < 0.5);
+gfx_r = 0.88; gfx_g = 0.90; gfx_b = 0.94;
+gfx_x = gtx + 11; gfx_y = gby + 6;
+gfx_drawstr(slider1 < 0.5 ? "RUNNING" : "BYPASSED");
+
+gtx += gtw + 10;
+ui_pressed(gtx, gby, gtw, 22) ? (
+  slider9 = 1 - (slider9 >= 0.5); slider_automate(slider9);
+);
+ui_toggle(gtx, gby, gtw, 22, slider9 >= 0.5);
+gfx_r = 0.88; gfx_g = 0.90; gfx_b = 0.94;
+gfx_x = gtx + 11; gfx_y = gby + 6;
+gfx_drawstr(slider9 >= 0.5 ? "NOTE LOG" : "IMAGE");
+
+gtx += gtw + 10;
+ui_pressed(gtx, gby, gtw, 22) ? (
+  slider10 = 1 - (slider10 >= 0.5); slider_automate(slider10);
+);
+ui_toggle(gtx, gby, gtw, 22, slider10 >= 0.5);
+gfx_r = 0.88; gfx_g = 0.90; gfx_b = 0.94;
+gfx_x = gtx + 11; gfx_y = gby + 6;
+gfx_drawstr(slider10 >= 0.5 ? "42 ch  lean" : "83 ch  full");
+
+last_cap = mouse_cap;
+
+@serialize
+
+// The graphs, and only the graphs. Evidence is a live opinion and dies
+// with the transport; the graphs are what was LEARNED, in semitones and
+// octaves, so a session saved at one rate or channel density reloads
+// true at another. Rides project save and preset save both.
+mser_v = 1;
+file_var(0, mser_v);
+mser_v == 1 ? (
+  file_mem(0, mty_n, MTY_NOBJ);
+  file_mem(0, mty_nodes, MTY_NOBJ * MTY_NMAX * MTY_STRIDE);
+  // clamp counts on the way in -- a corrupt chunk must not become an
+  // out-of-bounds walk on the audio thread
+  mser_i = 0;
+  loop(MTY_NOBJ,
+    mty_n[mser_i] = min(max(floor(mty_n[mser_i]), 0), MTY_NMAX);
+    mser_i += 1;
+  );
+);
