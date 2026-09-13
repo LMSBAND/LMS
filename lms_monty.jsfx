@@ -279,6 +279,25 @@ slider23:0<0,1,0.05>Time weight (0 = timeless, rhythm invisible)
 // graph, always on. Discovered slots wear a mark until you own them.
 slider24:1<0,1,1{Off,On}>Auto-discover new objects
 
+// ---- ORDER: the deliberate departure ----
+// Stock Monty's objects are unordered -- and that was the wall, hit
+// twice in one day: an unordered cloud has no direction (up-arpeggio
+// = down-arpeggio, measured 0.96 = 0.96), and tonal pitch SETS have
+// no handedness (the diatonic set is inversionally symmetric, so
+// set-based pose voting tied 0.27 = 0.27 on its own mirror). Both
+// designs died in tools/monty_sim.py before reaching this file. So
+// order is added ON PURPOSE, as its own thing: directed transitions
+// (node -> node), learned once per proven note, and this weight
+// scales path continuation by whether the graph has SEEN the
+// predecessor-to-here move in that direction. At 0, yesterday's
+// cloud. At 1, a strict sequence machine. At 0.5 the sim finally
+// splits the nemesis: up 0.51, down 0.18, scrambled 0.27 -- and the
+// 0.30 verdict floor passes exactly one of them.
+// Bryan's framing, kept: episodic Monty is a Turing machine that
+// halts on accept. This is the non-universal inversion of it -- it
+// accepts precisely by never halting.
+slider25:0.5<0,1,0.05>Order weight (0 = unordered cloud, 1 = strict sequence)
+
 // Audio passes through untouched. This is a MONITOR: the cochlea and the
 // image are a tap off the signal, and the thing you hear is the thing you
 // fed it, so the picture and your ears are looking at the same object.
@@ -1657,6 +1676,8 @@ function mty_clear(ob) (
   mty_E[ob] = 0;
   mty_occ[ob * 3] = 0;
   mty_disc[ob] = 0;
+  memset(mty_edge + ob * MTY_NMAX * MTY_NMAX, 0, MTY_NMAX * MTY_NMAX);
+  mty_lastn[ob] = -1;
 );
 
 // Is this object on its own learned bars right now (one bar of slack
@@ -1778,8 +1799,10 @@ function mty_percept() local(li, ch, w, sw, sc, f, h1, hv, k) (
 // Append with dedup, MTY_DEDUP in printed meters. A revisit inside the
 // radius refines the stored node by running average instead of minting a
 // twin -- so a held note converges instead of spending the whole graph.
+// Returns the node index the percept landed on (merge, append, or
+// eviction-replace), so the caller can chain order memory off it.
 function mty_learn(ob) local(nb, i, n, dx, dy, dz, best, bi, d2, h, k,
-                             gbest, gbi, zw) (
+                             gbest, gbi, zw, li) (
   n = mty_n[ob];
   zw = slider23 * MTY_ZS;
   best = MTY_DEDUP * MTY_DEDUP; bi = -1;
@@ -1811,6 +1834,7 @@ function mty_learn(ob) local(nb, i, n, dx, dy, dz, best, bi, d2, h, k,
       nb[8] = nb[8] == MTY_ZNONE ? p_z : (nb[8] * h + p_z) / (h + 1);
     );
     nb[7] = h + 1;
+    li = bi;
   ) : (
     n < MTY_NMAX ? (
       i = n;
@@ -1839,7 +1863,14 @@ function mty_learn(ob) local(nb, i, n, dx, dy, dz, best, bi, d2, h, k,
         );
         i = bi;
       );
-      mty_ev[ob * MTY_NMAX + i] = 0;    // the evictee's evidence dies too
+      mty_ev[ob * MTY_NMAX + i] = 0;    // the evictee's evidence dies,
+      k = 0;                            // and so do its transitions --
+      loop(MTY_NMAX,                    // an edge to a reused index
+        mty_edge[ob * MTY_NMAX * MTY_NMAX + i * MTY_NMAX + k] = 0;
+        mty_edge[ob * MTY_NMAX * MTY_NMAX + k * MTY_NMAX + i] = 0;
+        k += 1;                         // would be a false memory
+      );
+      mty_lastn[ob] == i ? mty_lastn[ob] = -1;
     );
     nb = mty_nodes + (ob * MTY_NMAX + i) * MTY_STRIDE;
     nb[0] = p_m; nb[1] = p_place; nb[2] = p_sal;
@@ -1847,6 +1878,23 @@ function mty_learn(ob) local(nb, i, n, dx, dy, dz, best, bi, d2, h, k,
     loop(4, nb[3 + k] = p_tim[k]; k += 1;);
     nb[7] = 1;
     nb[8] = p_z;
+    li = i;
+  );
+  li;
+);
+
+// Learning plus the order chain: once per proven note (hold exactly
+// 3, the onset's first learnable frame), the walk from the previous
+// note's node to this one becomes a directed edge. BG excepted -- the
+// room is a place, and places do not have an order of events.
+function mty_learn2(ob) local(li) (
+  li = mty_learn(ob);
+  ob != MTY_BG && li >= 0 && sai_hold == 3 ? (
+    mty_lastn[ob] >= 0 && mty_lastn[ob] != li ? (
+      mty_edge[ob * MTY_NMAX * MTY_NMAX
+               + mty_lastn[ob] * MTY_NMAX + li] += 1;
+    );
+    mty_lastn[ob] = li;
   );
 );
 
@@ -1992,9 +2040,10 @@ function mty_verdict() local(ob, e) (
 
 function mty_match_step(kmax) local(k, n, i, nb, fs, pred, tx, ty, tz,
                                     tzok, j, jb, dx, dy, dz, r2, ev, ob,
-                                    zw) (
+                                    zw, ow, cand) (
   r2 = MTY_R * slider13; r2 *= r2;
   zw = slider23 * MTY_ZS;
+  ow = slider25;
   k = 0;
   while(k < kmax && mw_active ? (
     ob = mw_ob;
@@ -2025,12 +2074,21 @@ function mty_match_step(kmax) local(k, n, i, nb, fs, pred, tx, ty, tz,
         pred = 0;
         j = 0;
         loop(n,
-          mty_evp[j] > pred ? (
+          mty_evp[j] > pred ? (      // valid prefilter: the gain is <= 1
             jb = mty_nodes + (ob * MTY_NMAX + j) * MTY_STRIDE;
             dx = -jb[0] * MTY_XPS - tx;
             dy = jb[1] * MTY_YPO - ty;
             dz = (tzok && jb[8] != MTY_ZNONE) ? (jb[8] - tz) * zw : 0;
-            dx * dx + dy * dy + dz * dz < r2 ? pred = mty_evp[j];
+            dx * dx + dy * dy + dz * dz < r2 ? (
+              // the order gain: geometry says this predecessor is
+              // POSSIBLE; the edge says the teaching actually walked
+              // j -> i in this direction. Staying on a node is always
+              // legal (a held note is not a transition).
+              cand = mty_evp[j] * (j == i ? 1
+                : (1 - ow) + ow * (mty_edge[ob * MTY_NMAX * MTY_NMAX
+                                            + j * MTY_NMAX + i] > 0));
+              cand > pred ? pred = cand;
+            );
           );
           j += 1;
         );
@@ -2059,6 +2117,10 @@ function mty_silence() local(i) (
     mty_last_onf = -1;
     mty_disc_ob = -1;
     mty_nov_run = 0;
+    // and the order chains: a note after real silence has no
+    // predecessor, in any object's story
+    i = 0;
+    loop(MTY_NOBJ, mty_lastn[i] = -1; i += 1;);
   );
   mty_verdict();
 );
@@ -2100,6 +2162,16 @@ mty_hist = ser_scr + 9 * 96 * 8;   // the default hop. Per frame:
 mty_occ = mty_hist + MTY_HISTN * 4;
 mty_disc = mty_occ + MTY_NOBJ * 3;    // [ob] 1 = self-discovered, worn
                                       // as a mark until the user owns it
+
+// ---- ORDER MEMORY ----
+// [ob * NMAX * NMAX + from * NMAX + to]: how many times the teaching
+// walked from -> to as consecutive proven notes. Dense on purpose --
+// 83k floats is nothing at this base -- and directed on principle:
+// the whole point is that (i,j) and (j,i) are different facts.
+mty_edge  = mty_disc + MTY_NOBJ;
+mty_lastn = mty_edge + MTY_NOBJ * MTY_NMAX * MTY_NMAX;  // [ob] the node
+                                      // the last proven note landed on;
+                                      // -1 = no predecessor
 
 // ---- LESIONS, APPLIED ----
 // Runs after design() rebuilds pristine coefficients, before car_reset
@@ -2183,6 +2255,8 @@ att_frames = 0;
 att_cool = 0;
 mty_disc_ob = -1;
 mty_nov_run = 0;
+mty_i = 0;
+loop(MTY_NOBJ, mty_lastn[mty_i] = -1; mty_i += 1;);
 
 // The change-detect mirrors, seeded consistent with the sliders they
 // watch -- the same trap lms_carfac.jsfx documents for its monitor trim,
@@ -2407,14 +2481,14 @@ slider1 < 0.5 ? (
           // an armed object slot cannot swallow it
           bgauto = slider22 >= 0.5 && lv_loud > 0.00001
                    && p_lv < 0.12 * lv_loud;
-          bgauto ? mty_learn(MTY_BG)
+          bgauto ? mty_learn2(MTY_BG)
           : (
             // manual learning, with the room as gatekeeper: teaching
             // the room takes everything, teaching an object skips any
             // percept the room's graph already explains at 0.80+
             slider15 >= 1 && slider15 <= MTY_NOBJ ? (
               (slider15 - 1 == MTY_BG || mty_bg_fs() < 0.80) ? (
-                mty_learn(slider15 - 1);
+                mty_learn2(slider15 - 1);
                 mty_occ_note(slider15 - 1);
               );
             );
@@ -2430,7 +2504,7 @@ slider1 < 0.5 ? (
           // not captured -- Monty pays the same toll in steps.
           slider24 >= 0.5 && !bgauto && slider15 < 1 ? (
             mty_disc_ob >= 0 ? (
-              mty_learn(mty_disc_ob);
+              mty_learn2(mty_disc_ob);
               mty_occ_note(mty_disc_ob);
             ) : (
               mty_bestE < 0.25 && mty_bgE < 0.25 ? mty_nov_run += 1
@@ -2444,7 +2518,7 @@ slider1 < 0.5 ? (
                 mty_disc_ob >= 0 ? (
                   mty_disc[mty_disc_ob] = 1;
                   mty_disc_at = mty_frames;
-                  mty_learn(mty_disc_ob);
+                  mty_learn2(mty_disc_ob);
                   mty_occ_note(mty_disc_ob);
                 );
                 mty_nov_run = 0;
@@ -3184,13 +3258,20 @@ last_cap = mouse_cap;
 // v3 grew the node stride to 9 (z: log2 inter-onset interval); v4
 // added the occurrence memory. v1 (8 slots) and v2 (9 slots) chunks
 // land in a stride-8 scratch and are re-strided in, timeless.
-mser_v = 5;
+// v6 added the order memory. It is what was LEARNED, so it saves --
+// ~450 KB of base64 per instance per save, the price of a project
+// file that remembers which way the music went. v5-and-earlier
+// chunks load with zero edges: an old brain at order weight > 0 gets
+// a uniform (1 - w) path handicap until retaught, so either reteach
+// or hold the weight at 0 for old brains.
+mser_v = 6;
 file_var(0, mser_v);
-mser_v >= 3 && mser_v <= 5 ? (
+mser_v >= 3 && mser_v <= 6 ? (
   file_mem(0, mty_n, MTY_NOBJ);
   file_mem(0, mty_nodes, MTY_NOBJ * MTY_NMAX * MTY_STRIDE);
   mser_v >= 4 ? file_mem(0, mty_occ, MTY_NOBJ * 3);
   mser_v >= 5 ? file_mem(0, mty_disc, MTY_NOBJ);
+  mser_v >= 6 ? file_mem(0, mty_edge, MTY_NOBJ * MTY_NMAX * MTY_NMAX);
 ) : (mser_v == 1 || mser_v == 2) ? (
   mser_no = mser_v == 1 ? 8 : MTY_NOBJ;
   file_mem(0, mty_n, mser_no);

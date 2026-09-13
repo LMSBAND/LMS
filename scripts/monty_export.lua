@@ -92,7 +92,7 @@ local function parse_brain(raw)
   local nobj = ver == 1 and NOBJ_V1 or NOBJ_V2
   local stride = ver >= 3 and 9 or 8      -- v3 added z (log2 IOI seconds)
   -- v4 appends the occurrence memory after the node block: 3 per slot
-  if ver < 1 or ver > 5 then return nil, ver end
+  if ver < 1 or ver > 6 then return nil, ver end
   local brain = { ver = ver, slots = {} }
   local base = 1 + nobj
   for ob = 1, nobj do
@@ -125,6 +125,20 @@ local function parse_brain(raw)
         brain.disc[ob] = (floats[ob0 + nobj * 3 + ob] or 0) > 0
       end
     end
+    if ver >= 6 then
+      -- order memory: count each slot's directed transitions
+      local e0 = ob0 + nobj * 3 + nobj
+      brain.edges = {}
+      for ob = 1, nobj do
+        local cnt, walked = 0, 0
+        local base = e0 + (ob - 1) * NMAX * NMAX
+        for k = 1, NMAX * NMAX do
+          local v = floats[base + k] or 0
+          if v > 0 then cnt = cnt + 1; walked = walked + v end
+        end
+        brain.edges[ob] = { n = cnt, walked = walked }
+      end
+    end
   end
   return brain
 end
@@ -141,7 +155,7 @@ local SLIDER_NAMES = {
   [18] = "lesion band type (0 dead / 1 efferent)", [19] = "OHC health",
   [20] = "IHC tau scale", [21] = "timbre source (0 raw / 1 ear)",
   [22] = "auto background", [23] = "time weight (log-IOI axis)",
-  [24] = "auto-discover",
+  [24] = "auto-discover", [25] = "order weight",
 }
 
 -- ---- report ----------------------------------------------------------------
@@ -216,7 +230,7 @@ local function export()
           out[#out + 1] = string.format("\n---\n\n# instance %d -- track: %s\n", found, trname)
 
           out[#out + 1] = "\nregime (the brain means nothing without it):\n```\n"
-          for si = 11, 24 do
+          for si = 11, 25 do
             if SLIDER_NAMES[si] then
               local v = reaper.TrackFX_GetParam(tr, fx, si - 1)
               out[#out + 1] = string.format("%-40s %g\n", SLIDER_NAMES[si], v)
@@ -237,6 +251,12 @@ local function export()
                 if oc and oc.n > 0 and #nodes > 0 then
                   out[#out + 1] = string.format(
                     "learned on the timeline at beats %.1f .. %.1f\n", oc.lo, oc.hi)
+                end
+                local eg = brain.edges and brain.edges[ob]
+                if eg and eg.n > 0 then
+                  out[#out + 1] = string.format(
+                    "order memory: %d directed transitions, walked %d times\n",
+                    eg.n, math.floor(eg.walked + 0.5))
                 end
               end
               if not any then out[#out + 1] = "\n(no graphs taught yet)\n" end
