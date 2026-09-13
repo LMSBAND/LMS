@@ -1957,6 +1957,29 @@ function mty_bg_fs() local(i, best, v) (
   best;
 );
 
+// ...and the mirror question: how well does ANY taught object explain
+// it? The auto-background gate reads this, because the -18 dB rule
+// catches decaying note tails, and a release that matches its own
+// tune's graph is music, not room -- measured twice in exports as a
+// BG spanning the whole musical register. Explaining-away, pointed
+// back at the room. Early-exits once anything claims it.
+function mty_obj_fs() local(ob, i, best, v) (
+  best = 0;
+  ob = 0;
+  loop(MTY_NOBJ - 1,
+    best < 0.6 ? (
+      i = 0;
+      loop(mty_n[ob],
+        v = mty_fs(mty_nodes + (ob * MTY_NMAX + i) * MTY_STRIDE);
+        v > best ? best = v;
+        i += 1;
+      );
+    );
+    ob += 1;
+  );
+  best;
+);
+
 // The attention policy's aim: which of a's nodes is least explained by
 // b's graph, weighted by how established the node is. Returns its
 // pitch in semitones, or -1 with nothing to probe. Monty's
@@ -2761,7 +2784,8 @@ slider1 < 0.5 ? (
           // feeds the BG graph on its own -- and claims the frame, so
           // an armed object slot cannot swallow it
           bgauto = slider22 >= 0.5 && lv_loud > 0.00001
-                   && p_lv < 0.12 * lv_loud;
+                   && p_lv < 0.12 * lv_loud
+                   && mty_obj_fs() < 0.6;
           bgauto ? mty_learn2(MTY_BG)
           : (
             // manual learning, with the room as gatekeeper: teaching
