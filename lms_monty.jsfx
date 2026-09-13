@@ -2043,8 +2043,8 @@ function mty_verdict() local(ob, e) (
     && mty_bestE > 0.35 && mty_occ[mty_best * 3] > 0
     && !mty_home(mty_best)
     && (mty_sec < 0 || mty_bestE > 1.15 * mty_secE) ? (
-    mty_cm_ob != mty_best ? (mty_cm_ob = mty_best; mty_cm_cred = 0;);
-    mty_cm_cred += 1;
+    mty_cmc[mty_best] += 1;
+    mty_cm_acc = mty_best;
     // every frame the away object wins raw, the home residents it is
     // beating get a little shyer
     ob = 0;
@@ -2052,7 +2052,7 @@ function mty_verdict() local(ob, e) (
       ob != mty_best && mty_home(ob) ? mty_auth[ob] *= 0.999;
       ob += 1;
     );
-    mty_cm_cred >= floor(4 * srate / sai_hop) ? (
+    mty_cmc[mty_best] >= floor(4 * srate / sai_hop) ? (
       beat_position < mty_occ[mty_best * 3 + 1]
         ? mty_occ[mty_best * 3 + 1] = beat_position;
       beat_position > mty_occ[mty_best * 3 + 2]
@@ -2060,7 +2060,7 @@ function mty_verdict() local(ob, e) (
       mty_occ[mty_best * 3] += 1;
       mty_cm_note = mty_frames;
       mty_cm_who = mty_best;
-      mty_cm_cred = 0;
+      mty_cmc[mty_best] = 0;
       // losing your territory in public is humbling: the displaced
       // residents take the big hit
       ob = 0;
@@ -2069,9 +2069,14 @@ function mty_verdict() local(ob, e) (
         ob += 1;
       );
     );
-  ) : (
-    mty_cm_cred *= 0.9995;     // the challenge is remembered, fading
   );
+  // every ledger not argued this frame fades on its own slow clock
+  ob = 0;
+  loop(MTY_NOBJ,
+    ob != mty_cm_acc ? mty_cmc[ob] *= 0.9995;
+    ob += 1;
+  );
+  mty_cm_acc = -1;
   // holding your own ground rebuilds authority, slowly -- trust is
   // spent in seconds and earned back in minutes
   mty_best >= 0 && mty_home(mty_best) && mty_bestE > 0.35 ? (
@@ -2268,6 +2273,12 @@ fed_stamp = fed_last + FED_NSLOT;     // [slot] my frame when it moved
 // map eventually stops being defended by the map. Persisted with the
 // graphs: shyness is learned, and it should survive a save.
 mty_auth = fed_stamp + FED_NSLOT;     // [ob] 0..1, starts at 1
+mty_cmc  = mty_auth + MTY_NOBJ;       // [ob] challenge credit -- PER
+                                      // OBJECT, because a swapped
+                                      // arrangement runs two court
+                                      // cases at once and one global
+                                      // clipboard zeroed whichever
+                                      // case wasn't speaking
 
 // One tick per SAI frame: claim if unclaimed, heartbeat, publish,
 // then read the field and rule. Everything through gmem; nothing
@@ -3269,15 +3280,24 @@ mty_cm_note > 0 && mty_frames - mty_cm_note < 300 ? (
   gfx_drawnumber(mty_cm_who + 1, 0);
   gfx_drawstr(" lives here too now");
 ) :
-// ...and the fight on the way there: accumulated challenge credit,
-// so a minority report building its case is visible building it
-mty_cm_cred > 30 && mty_cm_ob >= 0 ? (
-  gfx_r = 0.85; gfx_g = 0.60; gfx_b = 0.28;
-  gfx_drawstr("    challenge: obj ");
-  gfx_drawnumber(mty_cm_ob + 1, 0);
-  gfx_drawstr(" claiming this ground, ");
-  gfx_drawnumber(min(100 * mty_cm_cred / floor(4 * srate / sai_hop), 99), 0);
-  gfx_drawstr("%");
+// ...and the fight on the way there: the loudest of the per-object
+// challenge ledgers, so a minority report building its case is
+// visible building it -- and a second case doesn't zero the first
+(
+  gmcb = -1; gmcv = 30;
+  gmr2 = 0;
+  loop(MTY_NOBJ,
+    mty_cmc[gmr2] > gmcv ? (gmcv = mty_cmc[gmr2]; gmcb = gmr2;);
+    gmr2 += 1;
+  );
+  gmcb >= 0 ? (
+    gfx_r = 0.85; gfx_g = 0.60; gfx_b = 0.28;
+    gfx_drawstr("    challenge: obj ");
+    gfx_drawnumber(gmcb + 1, 0);
+    gfx_drawstr(" claiming ground, ");
+    gfx_drawnumber(min(100 * gmcv / floor(4 * srate / sai_hop), 99), 0);
+    gfx_drawstr("%");
+  );
 );
 
 // the sensorimotor loop, visible: the ear is aiming itself
