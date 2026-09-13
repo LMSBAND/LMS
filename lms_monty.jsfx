@@ -2014,18 +2014,24 @@ function mty_verdict() local(ob, e) (
   mty_bgE = mty_n[MTY_BG] > 0 ? mty_E[MTY_BG] * (1 - slider11) : 0;
   mty_bgwin = mty_bgE > 0.30 && mty_bgE >= 0.85 * mty_bestE;
 
-  // CHANGE OF MIND (Bryan's rule 3): an object winning CLEARLY, on
-  // raw evidence, away from its learned bars, sustained for ~2 s --
-  // that is not noise, that is the arrangement changing. Its world
-  // grows to include here. "Not 'this is here now forever' -- these
-  // can exist in different places now."
+  // CHANGE OF MIND (Bryan's rule 3), made CUMULATIVE (Bryan,
+  // 2026-09-13, second pass): the first version demanded one unbroken
+  // 2-second clear win and reset to zero on any dip -- so five
+  // correct minority reports at the same spot left no trace, and the
+  // one with the pattern was crushed by the one with the territory,
+  // over and over. Now challenges INTEGRATE: every frame the away
+  // object wins raw (0.35 floor, 1.15x margin -- winning, not
+  // crushing) adds credit; interruptions decay it over ~a minute
+  // instead of erasing it; four accumulated seconds -- across takes
+  // -- annexes. Territory has to defend itself against a challenger
+  // that remembers losing.
   (play_state & 1) && mty_best >= 0 && !mty_bgwin
-    && mty_bestE > 0.45 && mty_occ[mty_best * 3] > 0
+    && mty_bestE > 0.35 && mty_occ[mty_best * 3] > 0
     && !mty_home(mty_best)
-    && (mty_sec < 0 || mty_bestE > 1.3 * mty_secE) ? (
-    mty_cm_ob == mty_best ? mty_cm_run += 1
-                          : (mty_cm_ob = mty_best; mty_cm_run = 1);
-    mty_cm_run >= floor(2 * srate / sai_hop) ? (
+    && (mty_sec < 0 || mty_bestE > 1.15 * mty_secE) ? (
+    mty_cm_ob != mty_best ? (mty_cm_ob = mty_best; mty_cm_cred = 0;);
+    mty_cm_cred += 1;
+    mty_cm_cred >= floor(4 * srate / sai_hop) ? (
       beat_position < mty_occ[mty_best * 3 + 1]
         ? mty_occ[mty_best * 3 + 1] = beat_position;
       beat_position > mty_occ[mty_best * 3 + 2]
@@ -2033,9 +2039,11 @@ function mty_verdict() local(ob, e) (
       mty_occ[mty_best * 3] += 1;
       mty_cm_note = mty_frames;
       mty_cm_who = mty_best;
-      mty_cm_run = 0;
+      mty_cm_cred = 0;
     );
-  ) : (mty_cm_run = 0; mty_cm_ob = -1;);
+  ) : (
+    mty_cm_cred *= 0.9995;     // the challenge is remembered, fading
+  );
 );
 
 function mty_match_step(kmax) local(k, n, i, nb, fs, pred, tx, ty, tz,
@@ -3052,6 +3060,16 @@ mty_cm_note > 0 && mty_frames - mty_cm_note < 300 ? (
   gfx_drawstr("    CHANGE OF MIND: obj ");
   gfx_drawnumber(mty_cm_who + 1, 0);
   gfx_drawstr(" lives here too now");
+) :
+// ...and the fight on the way there: accumulated challenge credit,
+// so a minority report building its case is visible building it
+mty_cm_cred > 30 && mty_cm_ob >= 0 ? (
+  gfx_r = 0.85; gfx_g = 0.60; gfx_b = 0.28;
+  gfx_drawstr("    challenge: obj ");
+  gfx_drawnumber(mty_cm_ob + 1, 0);
+  gfx_drawstr(" claiming this ground, ");
+  gfx_drawnumber(min(100 * mty_cm_cred / floor(4 * srate / sai_hop), 99), 0);
+  gfx_drawstr("%");
 );
 
 // the sensorimotor loop, visible: the ear is aiming itself
