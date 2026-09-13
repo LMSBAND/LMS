@@ -242,12 +242,15 @@ slider20:1<1,8,0.5>IHC tau scale (1 = healthy, TFS blurs as it rises)
 // in one mode should be matched in that mode.
 slider21:0<0,1,1{Raw in (strong; bypasses lesions),Through ear (weak; lesion-honest)}>Timbre source
 
-// The body learns its own noise floor; here we get to cheat (Bryan,
-// 2026-09-13). With this on, any salient percept sitting ~18 dB under
-// the recent music level is absorbed into the BG graph on its own --
-// the room teaches itself while you play, and the LEARN button on the
-// BG row is only needed for a deliberate room-tone pass.
-slider22:1<0,1,1{Off,On (quiet percepts feed BG)}>Auto background
+// DEMOTED, deliberately (Bryan, same day he asked for it): auto-BG
+// guessed at a fact only the user knows -- what counts as background
+// -- and two exports in a row showed it eating the music's tails
+// even behind the explain-away gate. OFF by default. The doctrine is
+// MANUAL: arm BG, run it on an actual background signal (room tone,
+// the silent DI, the hiss), disarm. The plugin nags on screen when
+// objects are taught and the room is not, because an untaught BG is
+// exactly when silent stretches read as false agreement.
+slider22:0<0,1,1{Off (teach BG manually),On (quiet percepts feed BG -- legacy)}>Auto background
 
 // ---- TIME: the z axis wakes up ----
 // audio_sm.py: "z = 0 (the frame is flat, for now)". This is the end
@@ -3344,6 +3347,20 @@ ui_fill(0, gmyy, gfx_w, 1, 0.24, 0.62, 0.72);
 // verdict header: a standing opinion, never a terminal state
 gfx_x = 12; gfx_y = gmyy + 7;
 gmarm = floor(slider15 + 0.5);
+
+// the nag that matters: objects taught, room not -- every silent
+// stretch is currently unexplained testimony waiting to lie
+gmnag = 0;
+gmr2 = 0;
+loop(MTY_NOBJ - 1, mty_n[gmr2] > 0 ? gmnag = 1; gmr2 += 1;);
+gmnag && mty_n[MTY_BG] < 8
+  && !(slider16 > 0 || slider19 < 1 || slider20 > 1) ? (
+  gfx_r = 0.95; gfx_g = 0.55; gfx_b = 0.25;
+  gfx_x = gfx_w - 400; gfx_y = gmyy + 7;
+  gfx_drawstr("NO BACKGROUND TAUGHT -- arm BG, run room tone");
+);
+
+gfx_x = 12; gfx_y = gmyy + 7;
 mty_bgwin ? (
   gfx_r = 0.55; gfx_g = 0.57; gfx_b = 0.60;
   gfx_drawstr("MONTY   the room  -- background explains the scene");
