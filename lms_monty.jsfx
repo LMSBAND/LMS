@@ -2780,8 +2780,17 @@ slider1 < 0.5 ? (
         // estimate never lands in the same 3 mm twice) and the whole
         // 96-node budget is spent on static before bar one. Measured
         // in the field by Bryan: slots hitting FULL before he played.
-        // Matching stays per-frame; only APPENDING waits for a note.
-        sai_hold >= 3 ? (
+        //
+        // AND THE SAME CLOCK AS MATCHING, learned last (the final
+        // frame-grain holdout): hold >= 3 still let every held frame
+        // learn, and a note's place centroid drifts as it decays, so
+        // one sustained note minted a bead-string of near-twins --
+        // eight-note scales came back 96-FULL with 16 edges, and the
+        // splintered cloud matched everything everywhere (field:
+        // "more ambiguous, differences greater"). A note now learns
+        // ONCE at its proving frame, refines on the same half-second
+        // re-observation tick the matcher uses, and holds otherwise.
+        (sai_hold == 3 || (sai_hold > 3 && sai_hold % 43 == 0)) ? (
           // the body learning its own noise floor: a salient percept
           // ~18 dB under the recent music is the room talking, and it
           // feeds the BG graph on its own -- and claims the frame, so
