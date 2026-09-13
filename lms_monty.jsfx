@@ -1692,9 +1692,11 @@ function mty_percept() local(li, ch, w, sw, sc, f, h1, hv, k) (
 // Append with dedup, MTY_DEDUP in printed meters. A revisit inside the
 // radius refines the stored node by running average instead of minting a
 // twin -- so a held note converges instead of spending the whole graph.
-function mty_learn(ob) local(nb, i, n, dx, dy, best, bi, d2, h, k) (
+function mty_learn(ob) local(nb, i, n, dx, dy, best, bi, d2, h, k,
+                             gbest, gbi) (
   n = mty_n[ob];
   best = MTY_DEDUP * MTY_DEDUP; bi = -1;
+  gbest = 1000000; gbi = 0;      // global nearest, for the BG eviction
   i = 0;
   loop(n,
     nb = mty_nodes + (ob * MTY_NMAX + i) * MTY_STRIDE;
@@ -1702,6 +1704,7 @@ function mty_learn(ob) local(nb, i, n, dx, dy, best, bi, d2, h, k) (
     dy = nb[1] * MTY_YPO - p_y;
     d2 = dx * dx + dy * dy;
     d2 < best ? (best = d2; bi = i;);
+    d2 < gbest ? (gbest = d2; gbi = i;);
     i += 1;
   );
   bi >= 0 ? (
@@ -1718,18 +1721,29 @@ function mty_learn(ob) local(nb, i, n, dx, dy, best, bi, d2, h, k) (
       i = n;
       mty_n[ob] = n + 1;
     ) : (
-      // FULL is not a wall, it is a pecking order: a fresh held note
-      // evicts the least-visited node -- which, in a graph that spent
-      // its budget on pre-take static, is a hits=1 crumb. The graph
-      // heals under continued teaching instead of freezing its junk.
-      i = 0; bi = 0; best = mty_nodes[ob * MTY_NMAX * MTY_STRIDE + 7];
-      i = 1;
-      loop(MTY_NMAX - 1,
-        h = mty_nodes[(ob * MTY_NMAX + i) * MTY_STRIDE + 7];
-        h < best ? (best = h; bi = i;);
-        i += 1;
+      // FULL is not a wall, it is a pecking order -- and the pecking
+      // order depends on WHAT KIND of object this is (Bryan,
+      // 2026-09-13). A tune's least-visited node is a crumb; evict by
+      // hits and the graph heals under continued teaching. But the
+      // room is a PLACE, and a place's low-hits node is the rare echo
+      // you specifically want to keep -- popularity is the wrong
+      // criterion for places. So BG evicts by REDUNDANCY instead: the
+      // newcomer replaces its nearest neighbor, dense regions (the
+      // hum) churn internally, and a rare distant event, once
+      // learned, is never evicted by the crowd. Coverage for places,
+      // popularity for tunes.
+      ob == MTY_BG ? (
+        i = gbi;
+      ) : (
+        bi = 0; best = mty_nodes[ob * MTY_NMAX * MTY_STRIDE + 7];
+        i = 1;
+        loop(MTY_NMAX - 1,
+          h = mty_nodes[(ob * MTY_NMAX + i) * MTY_STRIDE + 7];
+          h < best ? (best = h; bi = i;);
+          i += 1;
+        );
+        i = bi;
       );
-      i = bi;
       mty_ev[ob * MTY_NMAX + i] = 0;    // the evictee's evidence dies too
     );
     nb = mty_nodes + (ob * MTY_NMAX + i) * MTY_STRIDE;

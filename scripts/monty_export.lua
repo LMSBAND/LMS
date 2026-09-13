@@ -39,6 +39,9 @@ local function b64decode(s)
         if bits >= 8 then
           bits = bits - 8
           out[#out + 1] = string.char(math.floor(n / 2 ^ bits) % 256)
+          n = n % 2 ^ bits   -- keep the accumulator small: without this
+                             -- it passes 2^53 after ~9 chars and every
+                             -- byte after the first few is noise
         end
       end
     end
