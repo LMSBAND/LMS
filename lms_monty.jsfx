@@ -210,7 +210,7 @@ slider11:0.9<0.5,0.99,0.01>-Path memory (evidence carry per frame)
 slider12:0.6<0,1,0.05>-Pitch weight (0 = transposition invariant)
 slider13:1<0.5,3,0.1>-Tolerance scale
 slider14:0.97<0.8,1,0.005>-Silence decay per frame
-slider15:0<0,8,1>-Learn slot (0 = off)
+slider15:0<0,9,1>-Learn slot (0 = off, 9 = background)
 
 // ---- LESIONS (audiomonty/lesions.py, ported) ----
 // Hearing loss as configuration: every one is a knob on the published
@@ -228,6 +228,25 @@ slider17:2000<100,12000,50>Lesion band hi (Hz)
 slider18:0<0,1,1{Dead region (no neurons),Efferent suppress (OHC x0.25)}>Lesion band type
 slider19:1<0,1,0.05>OHC health (undamping scale, 1 = healthy)
 slider20:1<1,8,0.5>IHC tau scale (1 = healthy, TFS blurs as it rises)
+
+// ---- TIMBRE SOURCE, the audio_sm decision replayed ----
+// The Python measured it: timbre through the ear separates instruments
+// at 0.095, raw at 2.157 -- the AGC equalizes spectra at full level,
+// which is its job and timbre's ruin. So audio_sm defaulted to RAW
+// (CameraSM precedent: the ear supplies WHERE, the raw observation
+// supplies WHAT) and made EAR mandatory for lesion work, where raw is
+// a side channel around the damage. Same policy here, same warning:
+// with a lesion active and RAW selected, the flag says so. Note the
+// two modes' timbre values live on different scales -- a graph learned
+// in one mode should be matched in that mode.
+slider21:0<0,1,1{Raw in (strong; bypasses lesions),Through ear (weak; lesion-honest)}>Timbre source
+
+// The body learns its own noise floor; here we get to cheat (Bryan,
+// 2026-09-13). With this on, any salient percept sitting ~18 dB under
+// the recent music level is absorbed into the BG graph on its own --
+// the room teaches itself while you play, and the LEARN button on the
+// BG row is only needed for a deliberate room-tone pass.
+slider22:1<0,1,1{Off,On (quiet percepts feed BG)}>Auto background
 
 // Audio passes through untouched. This is a MONITOR: the cochlea and the
 // image are a tap off the signal, and the thing you hear is the thing you
@@ -314,7 +333,18 @@ g_img_w = 0;
 // can reach: its worst case tops out under 4M at 192 kHz (ring 22800 x
 // 128 channels plus the image), and this sits at 6M inside JSFX's 8M.
 MTY_BASE   = 6000000;
-MTY_NOBJ   = 8;              // object slots
+MTY_NOBJ   = 9;              // 8 object slots + the background
+MTY_BG     = 8;              // THE ROOM IS AN OBJECT (Bryan, 2026-09-13):
+                             // the salience floor is a RATIO, so a quiet
+                             // hum with a stable period is honestly
+                             // periodic -- and if two objects were both
+                             // taught with gaps in them, they both hold
+                             // the room's hum node and agree during
+                             // every rest. The fix is not a threshold,
+                             // it is a ninth graph: teach the room to
+                             // its own slot and it outbids the objects
+                             // for the percepts it explains, both at
+                             // verdict time and during learning.
 MTY_NMAX   = 96;             // nodes per graph; a riff is dozens, not
                              // thousands -- audio_sm graphs ran this size
 MTY_STRIDE = 8;              // m, place_oct, salience, t2..t5, hits
@@ -1618,13 +1648,40 @@ function mty_percept() local(li, ch, w, sw, sc, f, h1, hv, k) (
     p_y   = p_place * MTY_YPO;
 
     f = sai_f0;
-    h1 = mty_place_at(f);
+    slider21 < 0.5 ? (
+      // RAW: the resonators' energies, as log10 amplitude ratios to
+      // the fundamental (0.5 * log10 of the energy ratio)
+      h1 = rg_cr[0] * rg_cr[0] + rg_ci[0] * rg_ci[0];
+      k = 0;
+      loop(4,
+        h1 > 0.000000000001 ? (
+          hv = max(rg_cr[k + 1] * rg_cr[k + 1]
+                   + rg_ci[k + 1] * rg_ci[k + 1], 0.000000000001);
+          p_tim[k] = min(max(0.5 * log(hv / h1) / log(10), -2), 1);
+        ) : p_tim[k] = 0;
+        k += 1;
+      );
+    ) : (
+      // THROUGH THE EAR: hop-mean NAP at harmonic places. Weak (the
+      // AGC equalizes) and lesion-honest -- mandatory for lesion work.
+      h1 = mty_place_at(f);
+      k = 0;
+      loop(4,
+        h1 > 0.000000000001 ? (
+          hv = max(mty_place_at((k + 2) * f), 0.000000000001);
+          p_tim[k] = min(max(log(hv / h1) / log(10), -2), 1);
+        ) : p_tim[k] = 0;
+        k += 1;
+      );
+    );
+
+    // retune the resonators to THIS frame's pitch for the next hop --
+    // energies are read before retuning, so each frame's timbre was
+    // integrated at the pitch its predecessor detected
     k = 0;
-    loop(4,
-      h1 > 0.000000000001 ? (
-        hv = max(mty_place_at((k + 2) * f), 0.000000000001);
-        p_tim[k] = min(max(log(hv / h1) / log(10), -2), 1);
-      ) : p_tim[k] = 0;
+    loop(5,
+      hv = 2 * $pi * (k + 1) * f / srate;
+      rg_w[k] = hv < $pi ? hv : 0;
       k += 1;
     );
     p_ok = 1;
@@ -1697,6 +1754,20 @@ function mty_fs(nb) local(ts, wp, d, kp, kpl, kt, ks, k, tol) (
   (wp * kp + kpl + kt + 0.25 * ks) / (wp + 2.25);
 );
 
+// How well the room's graph alone explains the current percept -- the
+// learning gate reads this so an armed object slot does not swallow
+// the hum between its notes.
+function mty_bg_fs() local(i, best, v) (
+  best = 0;
+  i = 0;
+  loop(mty_n[MTY_BG],
+    v = mty_fs(mty_nodes + (MTY_BG * MTY_NMAX + i) * MTY_STRIDE);
+    v > best ? best = v;
+    i += 1;
+  );
+  best;
+);
+
 // ---- THE MATCH WALK ----
 // The evidence recurrence, amortized like the SAI's own channel walk: a
 // few nodes per sample across the hop, so the frame's 70k node-pair scans
@@ -1717,7 +1788,7 @@ function mty_start_match() local(gap) (
 function mty_verdict() local(ob, e) (
   mty_best = -1; mty_sec = -1; mty_bestE = 0; mty_secE = 0;
   ob = 0;
-  loop(MTY_NOBJ,
+  loop(MTY_NOBJ - 1,                       // the room ranks separately
     mty_n[ob] > 0 ? (
       e = mty_E[ob] * (1 - slider11);      // normalize the compounding
       e > mty_bestE ? (
@@ -1727,6 +1798,13 @@ function mty_verdict() local(ob, e) (
     );
     ob += 1;
   );
+  // EXPLAINING AWAY. The room competes for evidence like any object
+  // but never for the verdict: when its graph accounts for the scene
+  // nearly as well as the best object does, the honest reading is
+  // "that is the room", not a recognition -- and agreement WITH the
+  // room is not dissent, so it can never cause TORN either.
+  mty_bgE = mty_n[MTY_BG] > 0 ? mty_E[MTY_BG] * (1 - slider11) : 0;
+  mty_bgwin = mty_bgE > 0.30 && mty_bgE >= 0.85 * mty_bestE;
 );
 
 function mty_match_step(kmax) local(k, n, i, nb, fs, pred, tx, ty, j, jb,
@@ -1794,6 +1872,21 @@ mty_trail = p_tim + 8;            // 64 x (pitch, place, frame stamp): the
 MTY_TRAILN = 64;                  // recent path, for the graph view only
 les_mask = mty_trail + MTY_TRAILN * 3;   // [ch] 1 = neurons alive
 
+// ---- RAW TIMBRE: five resonators riding the tracked pitch ----
+// The Python took +-4% FFT bands of the step's waveform at harmonics
+// 1..5. An FFT at a frame boundary is exactly the kind of one-sample
+// spike this file exists to avoid, so the same measurement is made as
+// five quadrature heterodynes: each mixes the raw input against k x f0
+// and leaky-integrates over ~a hop (12 ms), which is a band around the
+// harmonic that follows the tracker's own pitch. Retuned AFTER each
+// frame reads them, so an energy is always integrated at the pitch the
+// frame it belongs to detected -- one frame of lag on a pitch change,
+// well inside the tracker's own 3-frame hold.
+rg_w  = les_mask + MAX_CH;    // [5] radians per sample, 0 = untuned
+rg_ph = rg_w + 5;             // [5] phase
+rg_cr = rg_ph + 5;            // [5] leaky in-phase
+rg_ci = rg_cr + 5;            // [5] leaky quadrature
+
 // ---- LESIONS, APPLIED ----
 // Runs after design() rebuilds pristine coefficients, before car_reset
 // reseeds state from them -- the same order the Python enforces (scale
@@ -1830,7 +1923,8 @@ function mty_col(i, a) (
   i == 4 ? (gfx_r = 0.71; gfx_g = 0.41; gfx_b = 0.86;) :
   i == 5 ? (gfx_r = 0.90; gfx_g = 0.53; gfx_b = 0.25;) :
   i == 6 ? (gfx_r = 0.39; gfx_g = 0.82; gfx_b = 0.76;) :
-           (gfx_r = 0.86; gfx_g = 0.41; gfx_b = 0.64;);
+  i == 7 ? (gfx_r = 0.86; gfx_g = 0.41; gfx_b = 0.64;) :
+           (gfx_r = 0.55; gfx_g = 0.57; gfx_b = 0.60;);   // the room: grey
   gfx_a = a;
 );
 
@@ -1870,6 +1964,7 @@ mty_gapf = 99999;
 mw_active = 0;
 memset(nap_acc, 0, MAX_CH);
 nap_k = 0;
+rg_a = 1 - exp(-1 / (0.012 * srate));
 
 // The change-detect mirrors, seeded consistent with the sliders they
 // watch -- the same trap lms_carfac.jsfx documents for its monitor trim,
@@ -1944,6 +2039,21 @@ slider1 < 0.5 ? (
   // period out, which is exactly the octave error the SAI exists not
   // to make.
   ear_step((spl0 + spl1) * 0.5, slider7 < 0.5);
+
+  // the raw-timbre resonators: mix the input against each tuned
+  // harmonic and leak toward it. 12 ms integration, ~one hop.
+  rg_x = (spl0 + spl1) * 0.5;
+  lv_acc += rg_x * rg_x;         // hop RMS, for the noise-floor tracker
+  rg_k = 0;
+  loop(5,
+    rg_w[rg_k] > 0 ? (
+      rg_ph[rg_k] += rg_w[rg_k];
+      rg_ph[rg_k] > 2 * $pi ? rg_ph[rg_k] -= 2 * $pi;
+      rg_cr[rg_k] += rg_a * (rg_x * cos(rg_ph[rg_k]) - rg_cr[rg_k]);
+      rg_ci[rg_k] += rg_a * (rg_x * sin(rg_ph[rg_k]) - rg_ci[rg_k]);
+    );
+    rg_k += 1;
+  );
 
   // The loop closes here, and only when stage 0 actually updated --
   // once every 8 samples, not every sample.
@@ -2031,13 +2141,37 @@ slider1 < 0.5 ? (
         nap_k = 0;
       );
       mty_frames += 1;
+
+      // the noise-floor tracker: every hop's RMS, and a slow-decay
+      // envelope of the loud recent past to measure quiet AGAINST --
+      // quiet is relative here for the same reason the veto floor was
+      p_lv = sqrt(lv_acc / sai_hop);
+      lv_acc = 0;
+      lv_loud = max(p_lv, lv_loud * 0.995);
+
       mty_percept();
       p_ok ? (
         mty_trail[(mty_ti % MTY_TRAILN) * 3]     = p_m;
         mty_trail[(mty_ti % MTY_TRAILN) * 3 + 1] = p_place;
         mty_trail[(mty_ti % MTY_TRAILN) * 3 + 2] = mty_frames;
         mty_ti += 1;
-        slider15 >= 1 && slider15 <= MTY_NOBJ ? mty_learn(slider15 - 1);
+
+        // the body learning its own noise floor: a salient percept
+        // ~18 dB under the recent music is the room talking, and it
+        // feeds the BG graph on its own -- and claims the frame, so
+        // an armed object slot cannot swallow it
+        bgauto = slider22 >= 0.5 && lv_loud > 0.00001
+                 && p_lv < 0.12 * lv_loud;
+        bgauto ? mty_learn(MTY_BG)
+        : (
+          // manual learning, with the room as gatekeeper: teaching
+          // the room takes everything, teaching an object skips any
+          // percept the room's graph already explains at 0.80+
+          slider15 >= 1 && slider15 <= MTY_NOBJ ? (
+            (slider15 - 1 == MTY_BG || mty_bg_fs() < 0.80) ?
+              mty_learn(slider15 - 1);
+          );
+        );
         mty_start_match();
       ) : mty_silence();
     );
@@ -2088,7 +2222,7 @@ slider1 < 0.5 ? (
 //  landing mid-frame can tear the picture; it cannot corrupt the model.
 // ============================================================================
 
-@gfx 780 660
+@gfx 780 678
 
 g_img_w != SAI_NDMAX ? (
   gfx_setimgdim(0, SAI_NDMAX, MAX_CH);
@@ -2101,7 +2235,7 @@ ui_fill(0, 0, gfx_w, gfx_h, 0.05, 0.05, 0.07);
 ghdr = 24;
 gctl = 116;
 gmrg = 62;
-gmty = 172;
+gmty = 190;
 gl   = 52;
 gvw  = max(gfx_w - gl - 10, 16);
 gph  = max(gfx_h - ghdr - gmrg - gmty - gctl, 40);
@@ -2336,7 +2470,7 @@ ghas ? (
     gx = ggx + (sai_m - ggm0) * ggw / (ggm1 - ggm0);
     gy = ggy + (ggp1 - p_place) * ggh / (ggp1 - ggp0);
     gx >= ggx && gx < ggx + ggw && gy >= ggy && gy < ggy + ggh ? (
-      mty_best >= 0 && mty_bestE > 0.30 ? mty_col(mty_best, 1)
+      mty_best >= 0 && mty_bestE > 0.30 && !mty_bgwin ? mty_col(mty_best, 1)
         : (gfx_r = 0.95; gfx_g = 0.95; gfx_b = 0.92; gfx_a = 1;);
       gfx_circle(gx, gy, 7, 0, 1);
       gfx_circle(gx, gy, 8, 0, 1);
@@ -2406,6 +2540,10 @@ ui_fill(0, gmyy, gfx_w, 1, 0.24, 0.62, 0.72);
 // verdict header: a standing opinion, never a terminal state
 gfx_x = 12; gfx_y = gmyy + 7;
 gmarm = floor(slider15 + 0.5);
+mty_bgwin ? (
+  gfx_r = 0.55; gfx_g = 0.57; gfx_b = 0.60;
+  gfx_drawstr("MONTY   the room  -- background explains the scene");
+) :
 mty_best >= 0 && mty_bestE > 0.30 ? (
   mty_secE > 0.75 * mty_bestE && mty_sec >= 0 ? (
     gfx_r = 1.0; gfx_g = 0.72; gfx_b = 0.30;
@@ -2442,11 +2580,14 @@ mty_dropped > 0 ? (
 // wears a flag next to the verdict it might be shaping
 (slider16 > 0 || slider19 < 1 || slider20 > 1) ? (
   gfx_r = 0.95; gfx_g = 0.35; gfx_b = 0.30;
-  gfx_x = gfx_w - 290; gfx_y = gmyy + 7;
+  gfx_x = gfx_w - 380; gfx_y = gmyy + 7;
   gfx_drawstr("EAR LESIONED");
   slider16 > 0 ? gfx_drawstr(slider18 < 0.5 ? "  dead band" : "  efferent");
   slider19 < 1 ? gfx_drawstr("  ohc");
   slider20 > 1 ? gfx_drawstr("  tau");
+  // the lesions.py rule, enforced on screen: raw timbre is a side
+  // channel around the damage, so a lesioned run wearing it is warned
+  slider21 < 0.5 ? gfx_drawstr("  !! RAW TIMBRE SIDE-CHANNEL");
 );
 
 // eight slots: nodes held, LEARN arm, CLR (armed slots only), evidence
@@ -2459,7 +2600,7 @@ loop(MTY_NOBJ,
 
   mty_col(gmr, 1);
   gfx_x = 12; gfx_y = gmyr + 2;
-  gfx_drawnumber(gmr + 1, 0);
+  gmr == MTY_BG ? gfx_drawstr("BG") : gfx_drawnumber(gmr + 1, 0);
 
   gfx_r = 0.50; gfx_g = 0.54; gfx_b = 0.58;
   gfx_x = 30; gfx_y = gmyr + 2;
@@ -2474,7 +2615,8 @@ loop(MTY_NOBJ,
   gmon ? (gfx_r = 1.0; gfx_g = 0.55; gfx_b = 0.40;)
        : (gfx_r = 0.70; gfx_g = 0.74; gfx_b = 0.78;);
   gfx_x = 79; gfx_y = gmyr + 2;
-  gfx_drawstr(gmon ? "ARMED" : "LEARN");
+  gfx_drawstr(gmon ? "ARMED"
+              : gmr == MTY_BG && slider22 >= 0.5 ? "AUTO" : "LEARN");
 
   // CLR responds only while its slot is armed -- an accidental click on
   // a resting row cannot wipe a session's object
@@ -2603,11 +2745,15 @@ last_cap = mouse_cap;
 // with the transport; the graphs are what was LEARNED, in semitones and
 // octaves, so a session saved at one rate or channel density reloads
 // true at another. Rides project save and preset save both.
-mser_v = 1;
+// v2 added the background as slot 9; a v1 chunk (8 slots, same node
+// layout) still loads, with an empty room.
+mser_v = 2;
 file_var(0, mser_v);
-mser_v == 1 ? (
-  file_mem(0, mty_n, MTY_NOBJ);
-  file_mem(0, mty_nodes, MTY_NOBJ * MTY_NMAX * MTY_STRIDE);
+mser_v == 1 || mser_v == 2 ? (
+  mser_no = mser_v == 1 ? 8 : MTY_NOBJ;
+  file_mem(0, mty_n, mser_no);
+  file_mem(0, mty_nodes, mser_no * MTY_NMAX * MTY_STRIDE);
+  mser_v == 1 ? mty_n[MTY_BG] = 0;
   // clamp counts on the way in -- a corrupt chunk must not become an
   // out-of-bounds walk on the audio thread
   mser_i = 0;
