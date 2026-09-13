@@ -1985,6 +1985,58 @@ function mty_probe_pick(a, b) local(i, j, na, nb2, ai, bj, dm, dp, d2,
   bp;
 );
 
+// ---- PREDICTION IS A BET (Bryan, 2026-09-13) ----
+// "Once it goes down when it expects up, if someone is close, it's
+// their fucking game." At every proven note, every object with real
+// standing and an expectation (outgoing edges from its position node)
+// gets its arrow checked against what actually arrived:
+//   CONFIRMED  the matched successor's evidence gets a bonus, which
+//              the next walk compounds through path memory
+//   VIOLATED   the whole object flinches -- all its evidence scaled
+//              down in one bite. Betting wrong costs more than not
+//              betting: an object with no edges from here risks
+//              nothing and gains nothing
+// And the land transfer: a correct prediction made AWAY from home is
+// the sharpest possible claim on the ground -- it pays 60 frames into
+// the challenge ledger at once, so a fully-predicted phrase annexes
+// by itself. The other one literally copies its graph to the location
+// by knowing what happens next in it.
+function mty_pred_check() local(ob, pos, j, nb, hasedge, hitj, d) (
+  ob = 0;
+  loop(MTY_NOBJ - 1,
+    mty_n[ob] > 0 && mty_E[ob] * (1 - slider11) > 0.20 ? (
+      pos = mty_Epos[ob];
+      pos >= 0 && pos < mty_n[ob] ? (
+        hasedge = 0; hitj = -1;
+        j = 0;
+        loop(mty_n[ob],
+          mty_edge[ob * MTY_NMAX * MTY_NMAX + pos * MTY_NMAX + j] > 0 ? (
+            hasedge = 1;
+            nb = mty_nodes + (ob * MTY_NMAX + j) * MTY_STRIDE;
+            d = abs(p_m - nb[0]);
+            d < 0.7 * slider13 && hitj < 0 ? hitj = j;
+          );
+          j += 1;
+        );
+        hasedge ? (
+          hitj >= 0 ? (
+            mty_ev[ob * MTY_NMAX + hitj] += 0.5;
+            !mty_home(ob) && (play_state & 1) && mty_occ[ob * 3] > 0 ?
+              mty_cmc[ob] += 60;
+          ) : (
+            j = 0;
+            loop(mty_n[ob],
+              mty_ev[ob * MTY_NMAX + j] *= 0.65;
+              j += 1;
+            );
+          );
+        );
+      );
+    );
+    ob += 1;
+  );
+);
+
 // ---- THE MATCH WALK ----
 // The evidence recurrence, amortized like the SAI's own channel walk: a
 // few nodes per sample across the hop, so the frame's 70k node-pair scans
@@ -2684,6 +2736,9 @@ slider1 < 0.5 ? (
               / log(2)
             : MTY_ZNONE;
           mty_last_onf = mty_frames - 3;
+          // settle every standing bet BEFORE this note's walk runs,
+          // so the flinch and the bonus shape the matching they earned
+          mty_pred_check();
         );
         p_z = mty_curz;
 
