@@ -196,7 +196,7 @@ slider5:0<0,1,1{Closed loop (AGC on),Open loop (AGC off)}>-AGC
 slider6:1<0,1,1{Linear lag,Log lag}>-Lag axis
 slider7:0<0,1,1{NAP (after hair cell),BM (cascade only)}>-Trigger source
 slider8:12<-20,60,1>-Display gain (dB)
-slider9:0<0,1,1{Image,Note log}>-Panel
+slider9:0<0,2,1{Image,Note log,Graph}>-Panel
 slider10:0<0,1,1{Half ERB (83 ch, reference),Whole ERB (42 ch, half cost)}>-Channel density
 
 // ---- the recognizer's controls ----
@@ -1759,7 +1759,23 @@ function mty_silence() local(i) (
   mty_verdict();
 );
 
-p_tim = nap_mean + MAX_CH;   // 4 slots of percept timbre, top of the region
+p_tim = nap_mean + MAX_CH;        // 4 slots of percept timbre
+mty_trail = p_tim + 8;            // 64 x (pitch, place, frame stamp): the
+MTY_TRAILN = 64;                  // recent path, for the graph view only
+
+// slot colors, shared by the graph view and the strip so a dot and its
+// bar read as the same object
+function mty_col(i, a) (
+  i == 0 ? (gfx_r = 0.90; gfx_g = 0.33; gfx_b = 0.33;) :
+  i == 1 ? (gfx_r = 0.33; gfx_g = 0.70; gfx_b = 0.90;) :
+  i == 2 ? (gfx_r = 0.49; gfx_g = 0.78; gfx_b = 0.39;) :
+  i == 3 ? (gfx_r = 0.90; gfx_g = 0.71; gfx_b = 0.22;) :
+  i == 4 ? (gfx_r = 0.71; gfx_g = 0.41; gfx_b = 0.86;) :
+  i == 5 ? (gfx_r = 0.90; gfx_g = 0.53; gfx_b = 0.25;) :
+  i == 6 ? (gfx_r = 0.39; gfx_g = 0.82; gfx_b = 0.76;) :
+           (gfx_r = 0.86; gfx_g = 0.41; gfx_b = 0.64;);
+  gfx_a = a;
+);
 
 // CHANNEL DENSITY IS A MODEL PARAMETER, NOT A HACK. The reference steps
 // the pole ladder down by HALF an ERB, which oversamples place so the
@@ -1934,8 +1950,13 @@ slider1 < 0.5 ? (
         );
         nap_k = 0;
       );
+      mty_frames += 1;
       mty_percept();
       p_ok ? (
+        mty_trail[(mty_ti % MTY_TRAILN) * 3]     = p_m;
+        mty_trail[(mty_ti % MTY_TRAILN) * 3 + 1] = p_place;
+        mty_trail[(mty_ti % MTY_TRAILN) * 3 + 2] = mty_frames;
+        mty_ti += 1;
         slider15 >= 1 && slider15 <= MTY_NOBJ ? mty_learn(slider15 - 1);
         mty_start_match();
       ) : mty_silence();
@@ -2133,10 +2154,123 @@ ghas ? (
   gfx_a = 1;
 );
 
-) : (
+) : slider9 < 1.5 ? (
   ghas = sai_f0 > 0;
   gf0 = sai_f0;
-  log_panel(0, gy0, gfx_w, gsy - gy0);
+  log_panel(0, gy0, gfx_w, gmyy - gy0);
+) : (
+
+// ============================================================================
+//  the GRAPH view: the objects as Monty holds them
+// ============================================================================
+//  The learned graphs drawn in the space they live in -- pitch across,
+//  place on the membrane up -- which is the SAI's own frame with the lag
+//  axis read as notes. Every dot is one stored feature-at-location; its
+//  size and glow are that node's LIVE evidence, so a matching riff
+//  visibly walks its graph and lights it up node by node. The white
+//  trail is the last few seconds of percepts -- the path the sound is
+//  actually tracing -- fading by age.
+  ghas = sai_f0 > 0;
+  gf0 = sai_f0;
+  ui_fill(0, gy0, gfx_w, gmyy - gy0, 0.05, 0.05, 0.07);
+  ggx = 34; ggy = gy0 + 8;
+  ggw = gfx_w - ggx - 12;
+  ggh = gmyy - gy0 - 34;
+
+  // axes: C1..C8 in semitones across (the note log's own range), the
+  // pole ladder's octaves of CF up, high frequencies at the top like
+  // the image
+  ggm0 = LOG_LO; ggm1 = LOG_LO + LOG_N;
+  ggp1 = c_lp[0]; ggp0 = c_lp[n_ch - 1];
+  ggp1 <= ggp0 ? ggp1 = ggp0 + 1;
+
+  gfx_setfont(1, "Arial", 10);
+  gt = 0;
+  loop(8,
+    gm = 24 + gt * 12;                 // the C of each octave
+    gx = ggx + (gm - ggm0) * ggw / (ggm1 - ggm0);
+    gfx_r = 0.13; gfx_g = 0.14; gfx_b = 0.17; gfx_a = 1;
+    gfx_rect(gx, ggy, 1, ggh);
+    gfx_r = 0.42; gfx_g = 0.45; gfx_b = 0.50;
+    gfx_x = gx + 3; gfx_y = ggy + ggh - 12;
+    gfx_drawstr("C"); gfx_drawnumber(gt + 1, 0);
+    gt += 1;
+  );
+  gt = ceil(ggp0);
+  while(gt <= ggp1 ? (
+    gy = ggy + (ggp1 - gt) * ggh / (ggp1 - ggp0);
+    gfx_r = 0.13; gfx_g = 0.14; gfx_b = 0.17; gfx_a = 1;
+    gfx_rect(ggx, gy, ggw, 1);
+    gfx_r = 0.42; gfx_g = 0.45; gfx_b = 0.50;
+    gfx_x = 4; gfx_y = gy - 5;
+    pow(2, gt) >= 1000 ? (gfx_drawnumber(pow(2, gt) / 1000, 0); gfx_drawstr("k");)
+                       : gfx_drawnumber(pow(2, gt), 0);
+    gt += 1; 1;
+  ) : 0);
+  gfx_setfont(1, "Arial", 11);
+
+  // the percept trail, oldest dimmest; ~3.5 s at the default hop
+  gi = 0;
+  loop(MTY_TRAILN,
+    gage = mty_frames - mty_trail[gi * 3 + 2];
+    mty_trail[gi * 3 + 2] > 0 && gage >= 0 && gage < 300 ? (
+      gx = ggx + (mty_trail[gi * 3] - ggm0) * ggw / (ggm1 - ggm0);
+      gy = ggy + (ggp1 - mty_trail[gi * 3 + 1]) * ggh / (ggp1 - ggp0);
+      gx >= ggx && gx < ggx + ggw && gy >= ggy && gy < ggy + ggh ? (
+        gfx_r = 0.92; gfx_g = 0.92; gfx_b = 0.88;
+        gfx_a = 0.55 * (1 - gage / 300);
+        gfx_circle(gx, gy, 1.6, 1, 1);
+      );
+    );
+    gi += 1;
+  );
+  gfx_a = 1;
+
+  // the graphs: every stored node, glowing by its live evidence
+  gob = 0;
+  loop(MTY_NOBJ,
+    gn = mty_n[gob];
+    gi = 0;
+    loop(gn,
+      gnb = mty_nodes + (gob * MTY_NMAX + gi) * MTY_STRIDE;
+      gx = ggx + (gnb[0] - ggm0) * ggw / (ggm1 - ggm0);
+      gy = ggy + (ggp1 - gnb[1]) * ggh / (ggp1 - ggp0);
+      gx >= ggx && gx < ggx + ggw && gy >= ggy && gy < ggy + ggh ? (
+        gev = min(max(mty_ev[gob * MTY_NMAX + gi] * (1 - slider11), 0), 1);
+        mty_col(gob, 0.30 + 0.70 * gev);
+        gfx_circle(gx, gy, 2 + 3.5 * gev, 1, 1);
+        gev > 0.5 ? (
+          mty_col(gob, 0.18);
+          gfx_circle(gx, gy, 5 + 4 * gev, 1, 1);
+        );
+      );
+      gi += 1;
+    );
+    gob += 1;
+  );
+  gfx_a = 1;
+
+  // the current percept: a ring, in the best object's color when there
+  // is a verdict, white when there is not
+  ghas ? (
+    gx = ggx + (sai_m - ggm0) * ggw / (ggm1 - ggm0);
+    gy = ggy + (ggp1 - p_place) * ggh / (ggp1 - ggp0);
+    gx >= ggx && gx < ggx + ggw && gy >= ggy && gy < ggy + ggh ? (
+      mty_best >= 0 && mty_bestE > 0.30 ? mty_col(mty_best, 1)
+        : (gfx_r = 0.95; gfx_g = 0.95; gfx_b = 0.92; gfx_a = 1;);
+      gfx_circle(gx, gy, 7, 0, 1);
+      gfx_circle(gx, gy, 8, 0, 1);
+    );
+  );
+
+  // a hint when there is nothing to draw yet
+  gob = 0; gn = 0;
+  loop(MTY_NOBJ, gn += mty_n[gob]; gob += 1;);
+  gn == 0 ? (
+    gfx_r = 0.44; gfx_g = 0.47; gfx_b = 0.52; gfx_a = 1;
+    gfx_x = ggx + 20; gfx_y = ggy + 20;
+    gfx_drawstr("no graphs yet -- arm LEARN on a slot below and play the object");
+  );
 );
 
 // ---- header ----
@@ -2232,7 +2366,7 @@ loop(MTY_NOBJ,
 
   gmon ? ui_fill(0, gmyr - 1, gfx_w, 17, 0.16, 0.08, 0.08);
 
-  gfx_r = 0.78; gfx_g = 0.78; gfx_b = 0.82; gfx_a = 1;
+  mty_col(gmr, 1);
   gfx_x = 12; gfx_y = gmyr + 2;
   gfx_drawnumber(gmr + 1, 0);
 
@@ -2354,12 +2488,12 @@ gfx_drawstr(slider1 < 0.5 ? "RUNNING" : "BYPASSED");
 
 gtx += gtw + 10;
 ui_pressed(gtx, gby, gtw, 22) ? (
-  slider9 = 1 - (slider9 >= 0.5); slider_automate(slider9);
+  slider9 = floor(slider9 + 1.5) % 3; slider_automate(slider9);
 );
 ui_toggle(gtx, gby, gtw, 22, slider9 >= 0.5);
 gfx_r = 0.88; gfx_g = 0.90; gfx_b = 0.94;
 gfx_x = gtx + 11; gfx_y = gby + 6;
-gfx_drawstr(slider9 >= 0.5 ? "NOTE LOG" : "IMAGE");
+gfx_drawstr(slider9 < 0.5 ? "IMAGE" : slider9 < 1.5 ? "NOTE LOG" : "GRAPH");
 
 gtx += gtw + 10;
 ui_pressed(gtx, gby, gtw, 22) ? (
