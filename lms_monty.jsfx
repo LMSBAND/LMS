@@ -2359,30 +2359,43 @@ function mty_contour_close() local(i, m, pm2, net, rng, trn, ld, mn, mx,
 // hands +0.6 evidence to the on-track object's position node -- hot
 // shit compounds). Objects with no contour stake anywhere in this:
 // no bet, no cost, no prize.
-function mty_ct_live() local(ob, k, e, net, el, t, expd, any) (
+// Two hard-won rules inside: progress is measured in NOTES, not
+// seconds (the first version used wall-clock fraction of the
+// exemplar's duration, so any tempo drift between passes made the
+// TRUE object violate its own promise and toast itself -- field:
+// "trained on one run, second one got overtaken"; every other axis
+// in the machine is tempo-free and this one now is too), and death
+// takes TWO consecutive strikes, so one tracker blip or one flubbed
+// note cannot execute the truth. An exemplar that lands a clean note
+// heals back to two lives.
+function mty_ct_live() local(ob, k, e, net, t, expd, any) (
   ph_n == 1 ? (
     ob = 0;
     loop(MTY_NOBJ - 1,
       k = 0;
-      loop(CEX_MAX, mty_ctal[ob * CEX_MAX + k] = k < mty_cexn[ob]; k += 1;);
+      loop(CEX_MAX,
+        mty_ctal[ob * CEX_MAX + k] = k < mty_cexn[ob] ? 2 : 0;
+        k += 1;
+      );
       mty_ctfl[ob] = 0;
       ob += 1;
     );
   ) : (
     net = ph_buf[(ph_n - 1) * 2] - ph_buf[0];
-    el  = (ph_buf[(ph_n - 1) * 2 + 1] - ph_buf[1]) * sai_hop / srate;
     ob = 0;
     loop(MTY_NOBJ - 1,
       mty_cexn[ob] > 0 && !mty_ctfl[ob] ? (
         any = 0;
         k = 0;
         loop(mty_cexn[ob],
-          mty_ctal[ob * CEX_MAX + k] ? (
+          mty_ctal[ob * CEX_MAX + k] > 0 ? (
             e = mty_cex + (ob * CEX_MAX + k) * CEX_STR;
-            t = min(el / max(pow(2, e[3]), 0.1), 1.2);
+            t = min((ph_n - 1) / max(e[4] - 1, 1), 1.2);
             expd = e[0] * t;
-            abs(net - expd) > 4 ? mty_ctal[ob * CEX_MAX + k] = 0
-                                : any = 1;
+            abs(net - expd) > 4
+              ? mty_ctal[ob * CEX_MAX + k] -= 1
+              : mty_ctal[ob * CEX_MAX + k] = 2;
+            mty_ctal[ob * CEX_MAX + k] > 0 ? any = 1;
           );
           k += 1;
         );
