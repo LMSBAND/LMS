@@ -2834,7 +2834,21 @@ slider1 < 0.5 ? (
             );
           );
         );
-        mty_start_match();
+        // A NOTE IS ONE OBSERVATION, NOT FORTY. The sim that
+        // validated the order weights stepped once per note; this
+        // block was stepping once per FRAME, so a held note re-ran
+        // the walk ~40 times, each pass re-injecting the feature
+        // score through the self-loop -- and every order penalty and
+        // prediction flinch was pumped back to full within a third
+        // of a second. Order weight 1.0 was gating one frame in
+        // forty (field: TORN on swaps at weight 1). The walk now
+        // runs when there is something NEW to observe: a proven
+        // note, or a half-second re-observation tick during a hold
+        // (drones re-observe; they discriminate by features, which
+        // is all a drone has). Held frames in between just hold.
+        mty_gapf = 0;
+        (sai_hold == 3 || (sai_hold > 3 && sai_hold % 43 == 0)) ?
+          mty_start_match();
       ) : mty_silence();
 
       // the flinch log: one verdict snapshot per frame, stamped with
