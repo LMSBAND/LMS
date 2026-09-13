@@ -2077,6 +2077,22 @@ function mty_verdict() local(ob, e) (
   mty_best >= 0 && mty_home(mty_best) && mty_bestE > 0.35 ? (
     mty_auth[mty_best] += (1 - mty_auth[mty_best]) * 0.0005;
   );
+
+  // BEING CARRIED COSTS. Field-found dead zone (Bryan, staring at the
+  // meters: "repeated obvious winning of the correct sense, and the
+  // report says it's overruled"): the erosion above only ticks past
+  // the 1.15x challenge margin, but home rule promotes the resident
+  // in the near-tie band BELOW it -- so the exact frames where the
+  // map carries the resident cost nothing, and authority hovered at
+  // 77% forever. Now every frame the raw leader is away and the
+  // runner-up resident would be promoted over it, the resident pays
+  // for the ride. Four seconds of being carried spends it all.
+  mty_best >= 0 && mty_sec >= 0 && !mty_bgwin
+    && mty_secE > 0.75 * mty_bestE
+    && !mty_home(mty_best) && mty_home(mty_sec)
+    && mty_auth[mty_sec] > 0.5 ? (
+    mty_auth[mty_sec] *= 0.998;
+  );
 );
 
 function mty_match_step(kmax) local(k, n, i, nb, fs, pred, tx, ty, tz,
