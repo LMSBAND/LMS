@@ -2300,6 +2300,15 @@ function mty_contour_close() local(i, m, pm2, net, rng, trn, ld, mn, mx,
       );
       ob += 1;
     );
+    // ENDS RIGHT = HOT SHIT: an object that stayed on its slope all
+    // phrase and landed the ending banks evidence at its position
+    ob = 0;
+    loop(MTY_NOBJ - 1,
+      mty_ctc[ob] >= 0.6 && !mty_ctfl[ob] && mty_n[ob] > 0 ? (
+        mty_ev[ob * MTY_NMAX + mty_Epos[ob]] += 0.6;
+      );
+      ob += 1;
+    );
     mty_ct_at = mty_frames;
 
     // the banner verdicts: best upright shape, or a mirror claim when
@@ -2324,6 +2333,56 @@ function mty_contour_close() local(i, m, pm2, net, rng, trn, ld, mn, mx,
   );
   ph_n = 0;
   ph_armed = -1;
+);
+
+// ---- THE PHRASE BET, LIVE (Bryan: "the middles have to not matter") ----
+// A learned contour is a promised slope. As the phrase unfolds, every
+// exemplar is checked against where the trajectory SHOULD be by now
+// (linear draw toward its net, over its duration): drift more than 4
+// semitones off the promise and that exemplar is dead for this
+// phrase; when ALL of an object's exemplars are dead, it is TOAST --
+// one 0.7x flinch, immediately, mid-phrase, not at the end. The
+// middles then cannot convict or acquit: approximate tracking rides,
+// early violation kills, and LANDING THE ENDING pays (the close
+// hands +0.6 evidence to the on-track object's position node -- hot
+// shit compounds). Objects with no contour stake anywhere in this:
+// no bet, no cost, no prize.
+function mty_ct_live() local(ob, k, e, net, el, t, expd, any) (
+  ph_n == 1 ? (
+    ob = 0;
+    loop(MTY_NOBJ - 1,
+      k = 0;
+      loop(CEX_MAX, mty_ctal[ob * CEX_MAX + k] = k < mty_cexn[ob]; k += 1;);
+      mty_ctfl[ob] = 0;
+      ob += 1;
+    );
+  ) : (
+    net = ph_buf[(ph_n - 1) * 2] - ph_buf[0];
+    el  = (ph_buf[(ph_n - 1) * 2 + 1] - ph_buf[1]) * sai_hop / srate;
+    ob = 0;
+    loop(MTY_NOBJ - 1,
+      mty_cexn[ob] > 0 && !mty_ctfl[ob] ? (
+        any = 0;
+        k = 0;
+        loop(mty_cexn[ob],
+          mty_ctal[ob * CEX_MAX + k] ? (
+            e = mty_cex + (ob * CEX_MAX + k) * CEX_STR;
+            t = min(el / max(pow(2, e[3]), 0.1), 1.2);
+            expd = e[0] * t;
+            abs(net - expd) > 4 ? mty_ctal[ob * CEX_MAX + k] = 0
+                                : any = 1;
+          );
+          k += 1;
+        );
+        !any ? (
+          mty_ctfl[ob] = 1;
+          k = 0;
+          loop(mty_n[ob], mty_ev[ob * MTY_NMAX + k] *= 0.7; k += 1;);
+        );
+      );
+      ob += 1;
+    );
+  );
 );
 
 // Silence: no percept, no testimony -- just the leak. The rate is a
@@ -2477,6 +2536,8 @@ mty_cexn = ph_buf + PH_MAX * 2;       // [ob] exemplar counts
 mty_cex  = mty_cexn + MTY_NOBJ;       // [ob*CEX_MAX*CEX_STR ...]
 mty_ctc  = mty_cex + MTY_NOBJ * CEX_MAX * CEX_STR;  // [ob] upright score
 mty_cti  = mty_ctc + MTY_NOBJ;        // [ob] mirrored score
+mty_ctal = mty_cti + MTY_NOBJ;        // [ob*8+k] exemplar still alive
+mty_ctfl = mty_ctal + MTY_NOBJ * CEX_MAX;  // [ob] toasted this phrase
 
 
 // One tick per SAI frame: claim if unclaimed, heartbeat, publish,
@@ -2903,6 +2964,7 @@ slider1 < 0.5 ? (
             ph_buf[ph_n * 2]     = p_m;
             ph_buf[ph_n * 2 + 1] = mty_frames;
             ph_n += 1;
+            mty_ct_live();       // the phrase bet settles as it unfolds
           );
           slider15 >= 1 && slider15 < 1 + MTY_BG ? ph_armed = slider15 - 1;
         );
