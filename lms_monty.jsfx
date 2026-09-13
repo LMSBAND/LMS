@@ -265,6 +265,20 @@ slider22:1<0,1,1{Off,On (quiet percepts feed BG)}>Auto background
 // timing slack -- human, not quantized.
 slider23:0<0,1,0.05>Time weight (0 = timeless, rhythm invisible)
 
+// ---- THE SENSORIMOTOR LOOP, and OBJECTS THAT NAME THEMSELVES ----
+// Monty's two defining habits, last to arrive here. ATTENTION: a TORN
+// verdict that stands unresolved for half a second triggers a probe --
+// the policy finds the node where the two contenders' graphs disagree
+// most (hits-weighted, nearest-rival distance) and narrows the
+// tracker's lag search to +-3 semitones around it for one second.
+// That is Monty's hypothesis-testing action on our one actuator: the
+// ear attends to the register where the argument would be settled.
+// DISCOVERY: a held, salient, foreground stream that NOTHING claims
+// (objects below 0.25 raw, room below 0.25) for two seconds mints
+// itself into the first empty slot -- Monty's no_match-becomes-new-
+// graph, always on. Discovered slots wear a mark until you own them.
+slider24:1<0,1,1{Off,On}>Auto-discover new objects
+
 // Audio passes through untouched. This is a MONITOR: the cochlea and the
 // image are a tap off the signal, and the thing you hear is the thing you
 // fed it, so the picture and your ears are looking at the same object.
@@ -1416,6 +1430,16 @@ function sai_track() local(lo, hi, i, best, bi, pk, ym, y0, yp, den, d, lag,
   // whistle; above 25 ms the frame has run out of lag to look at.
   lo = max(2, floor(srate * 0.001));
   hi = min(sai_w - 2, floor(srate * 0.025));
+
+  // the attention probe: for its one second, the ear listens only in
+  // the disputed register -- the sensorimotor loop's move, made on
+  // the lag axis because that is the sensor we can steer
+  att_frames > 0 && att_lg_hi > att_lg_lo + 4 ? (
+    lo = max(lo, att_lg_lo);
+    hi = min(hi, att_lg_hi);
+    hi <= lo + 2 ? (lo = max(2, floor(srate * 0.001));
+                    hi = min(sai_w - 2, floor(srate * 0.025)););
+  );
   best = -1; bi = -1; tot = 0; n = 0;
   i = lo;
   while(i <= hi ? (
@@ -1632,6 +1656,7 @@ function mty_clear(ob) (
   memset(mty_ev + ob * MTY_NMAX, 0, MTY_NMAX);
   mty_E[ob] = 0;
   mty_occ[ob * 3] = 0;
+  mty_disc[ob] = 0;
 );
 
 // Is this object on its own learned bars right now (one bar of slack
@@ -1861,6 +1886,34 @@ function mty_bg_fs() local(i, best, v) (
   best;
 );
 
+// The attention policy's aim: which of a's nodes is least explained by
+// b's graph, weighted by how established the node is. Returns its
+// pitch in semitones, or -1 with nothing to probe. Monty's
+// hypothesis-testing action, reduced to one question: where would the
+// two stories disagree loudest if I listened there?
+function mty_probe_pick(a, b) local(i, j, na, nb2, ai, bj, dm, dp, d2,
+                                    dmin, bm, bp) (
+  na = mty_n[a]; nb2 = mty_n[b];
+  bm = -1; bp = -1;
+  i = 0;
+  loop(na,
+    ai = mty_nodes + (a * MTY_NMAX + i) * MTY_STRIDE;
+    dmin = 1000000;
+    j = 0;
+    loop(nb2,
+      bj = mty_nodes + (b * MTY_NMAX + j) * MTY_STRIDE;
+      dm = (ai[0] - bj[0]) / 0.7;
+      dp = (ai[1] - bj[1]) / 0.35;
+      d2 = dm * dm + dp * dp;
+      d2 < dmin ? dmin = d2;
+      j += 1;
+    );
+    dmin * ai[7] > bm ? (bm = dmin * ai[7]; bp = ai[0];);
+    i += 1;
+  );
+  bp;
+);
+
 // ---- THE MATCH WALK ----
 // The evidence recurrence, amortized like the SAI's own channel walk: a
 // few nodes per sample across the hop, so the frame's 70k node-pair scans
@@ -1990,9 +2043,14 @@ function mty_silence() local(i) (
   i = 0;
   loop(MTY_NOBJ, mty_E[i] *= slider14; i += 1;);
   mty_gapf += 1;
-  // silence past the path gap also breaks the onset chain: the next
-  // note's interval would be measured against a different take
-  mty_gapf > floor(srate / sai_hop) ? mty_last_onf = -1;
+  // silence past the path gap also breaks the onset chain (the next
+  // note's interval would be measured against a different take) and
+  // ends any discovery in progress: one utterance, one object
+  mty_gapf > floor(srate / sai_hop) ? (
+    mty_last_onf = -1;
+    mty_disc_ob = -1;
+    mty_nov_run = 0;
+  );
   mty_verdict();
 );
 
@@ -2031,6 +2089,8 @@ mty_hist = ser_scr + 9 * 96 * 8;   // the default hop. Per frame:
 // it at bar 5". Per slot: [count, lo beat, hi beat]; count 0 = never
 // taught with the transport rolling, and then it says nothing.
 mty_occ = mty_hist + MTY_HISTN * 4;
+mty_disc = mty_occ + MTY_NOBJ * 3;    // [ob] 1 = self-discovered, worn
+                                      // as a mark until the user owns it
 
 // ---- LESIONS, APPLIED ----
 // Runs after design() rebuilds pristine coefficients, before car_reset
@@ -2110,6 +2170,10 @@ mw_active = 0;
 memset(nap_acc, 0, MAX_CH);
 nap_k = 0;
 rg_a = 1 - exp(-1 / (0.012 * srate));
+att_frames = 0;
+att_cool = 0;
+mty_disc_ob = -1;
+mty_nov_run = 0;
 
 // The change-detect mirrors, seeded consistent with the sliders they
 // watch -- the same trap lms_carfac.jsfx documents for its monitor trim,
@@ -2346,6 +2410,38 @@ slider1 < 0.5 ? (
               );
             );
           );
+
+          // ---- DISCOVERY: objects that name themselves ----
+          // A held foreground stream that nothing claims -- objects
+          // below 0.25 raw, the room below 0.25 -- sustained two
+          // seconds, mints itself into the first empty slot and
+          // keeps absorbing until the utterance ends at a silence
+          // gap. Monty's no_match-becomes-new-graph, always on. The
+          // first two seconds are spent deciding it is new and are
+          // not captured -- Monty pays the same toll in steps.
+          slider24 >= 0.5 && !bgauto && slider15 < 1 ? (
+            mty_disc_ob >= 0 ? (
+              mty_learn(mty_disc_ob);
+              mty_occ_note(mty_disc_ob);
+            ) : (
+              mty_bestE < 0.25 && mty_bgE < 0.25 ? mty_nov_run += 1
+                                                 : mty_nov_run = 0;
+              mty_nov_run >= floor(2 * srate / sai_hop) ? (
+                mty_i = 0;
+                while(mty_i < MTY_BG && mty_disc_ob < 0 ? (
+                  mty_n[mty_i] == 0 ? mty_disc_ob = mty_i;
+                  mty_i += 1; 1;
+                ) : 0);
+                mty_disc_ob >= 0 ? (
+                  mty_disc[mty_disc_ob] = 1;
+                  mty_disc_at = mty_frames;
+                  mty_learn(mty_disc_ob);
+                  mty_occ_note(mty_disc_ob);
+                );
+                mty_nov_run = 0;
+              );
+            );
+          );
         );
         mty_start_match();
       ) : mty_silence();
@@ -2359,6 +2455,29 @@ slider1 < 0.5 ? (
       mty_hist[(mty_hi % MTY_HISTN) * 4 + 2] = play_state & 1;
       mty_hist[(mty_hi % MTY_HISTN) * 4 + 3] = mty_best;
       mty_hi += 1;
+
+      // ---- THE ATTENTION POLICY ----
+      // A TORN that home rule is not deciding, standing half a
+      // second, buys one probe: the ear narrows to +-3 semitones
+      // around the node where the contenders' graphs disagree most,
+      // for one second, then rests three before it may probe again.
+      att_frames > 0 ? att_frames -= 1 : att_cool > 0 ? att_cool -= 1;
+      mty_tnow = !mty_bgwin && mty_best >= 0 && mty_bestE > 0.30
+                 && mty_sec >= 0 && mty_secE > 0.75 * mty_bestE
+                 && mty_home(mty_best) == mty_home(mty_sec);
+      mty_tnow ? mty_torn_run += 1 : mty_torn_run = 0;
+      att_frames <= 0 && att_cool <= 0
+        && mty_torn_run >= floor(0.5 * srate / sai_hop) ? (
+        att_pm = mty_probe_pick(mty_best, mty_sec);
+        att_pm >= 0 ? (
+          att_lg_lo = max(2, floor(srate / (440 * pow(2, (att_pm + 3 - 69) / 12))));
+          att_lg_hi = min(sai_w - 2, ceil(srate / (440 * pow(2, (att_pm - 3 - 69) / 12))));
+          att_frames = floor(srate / sai_hop);
+          att_cool = 3 * att_frames;
+          att_a = mty_best; att_b = mty_sec;
+          mty_torn_run = 0;
+        );
+      );
     );
   );
 
@@ -2851,6 +2970,23 @@ mty_cm_note > 0 && mty_frames - mty_cm_note < 300 ? (
   gfx_drawnumber(mty_cm_who + 1, 0);
   gfx_drawstr(" lives here too now");
 );
+
+// the sensorimotor loop, visible: the ear is aiming itself
+att_frames > 0 ? (
+  gfx_r = 0.40; gfx_g = 0.85; gfx_b = 0.95;
+  gfx_drawstr("    ATTENDING: probing obj ");
+  gfx_drawnumber(att_a + 1, 0);
+  gfx_drawstr(" vs ");
+  gfx_drawnumber(att_b + 1, 0);
+  gfx_drawstr(" in the disputed register");
+);
+
+// discovery in progress: something new is naming itself
+mty_disc_ob >= 0 ? (
+  gfx_r = 0.80; gfx_g = 0.55; gfx_b = 0.95;
+  gfx_drawstr("    DISCOVERING -> slot ");
+  gfx_drawnumber(mty_disc_ob + 1, 0);
+);
 mty_dropped > 0 ? (
   gfx_r = 0.55; gfx_g = 0.40; gfx_b = 0.30;
   gfx_x = gfx_w - 150; gfx_y = gmyy + 7;
@@ -2888,9 +3024,18 @@ loop(MTY_NOBJ,
   gfx_x = 30; gfx_y = gmyr + 2;
   gfx_drawnumber(mty_n[gmr], 0);
 
-  // LEARN: arm this slot (writes the slider, so it can also be automated)
+  // a self-discovered slot wears a mark until the user owns it
+  mty_disc[gmr] > 0 && mty_n[gmr] > 0 ? (
+    gfx_r = 0.80; gfx_g = 0.55; gfx_b = 0.95;
+    gfx_x = 56; gfx_y = gmyr + 2;
+    gfx_drawstr("?");
+  );
+
+  // LEARN: arm this slot (writes the slider, so it can also be
+  // automated). Arming a discovered slot adopts it -- the mark clears.
   ui_pressed(72, gmyr, 56, 15) ? (
     slider15 = gmon ? 0 : gmr + 1;
+    slider15 == gmr + 1 ? mty_disc[gmr] = 0;
     slider_automate(slider15);
   );
   ui_toggle(72, gmyr, 56, 15, gmon);
@@ -3030,12 +3175,13 @@ last_cap = mouse_cap;
 // v3 grew the node stride to 9 (z: log2 inter-onset interval); v4
 // added the occurrence memory. v1 (8 slots) and v2 (9 slots) chunks
 // land in a stride-8 scratch and are re-strided in, timeless.
-mser_v = 4;
+mser_v = 5;
 file_var(0, mser_v);
-mser_v == 3 || mser_v == 4 ? (
+mser_v >= 3 && mser_v <= 5 ? (
   file_mem(0, mty_n, MTY_NOBJ);
   file_mem(0, mty_nodes, MTY_NOBJ * MTY_NMAX * MTY_STRIDE);
-  mser_v == 4 ? file_mem(0, mty_occ, MTY_NOBJ * 3);
+  mser_v >= 4 ? file_mem(0, mty_occ, MTY_NOBJ * 3);
+  mser_v >= 5 ? file_mem(0, mty_disc, MTY_NOBJ);
 ) : (mser_v == 1 || mser_v == 2) ? (
   mser_no = mser_v == 1 ? 8 : MTY_NOBJ;
   file_mem(0, mty_n, mser_no);

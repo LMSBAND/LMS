@@ -92,7 +92,7 @@ local function parse_brain(raw)
   local nobj = ver == 1 and NOBJ_V1 or NOBJ_V2
   local stride = ver >= 3 and 9 or 8      -- v3 added z (log2 IOI seconds)
   -- v4 appends the occurrence memory after the node block: 3 per slot
-  if ver < 1 or ver > 4 then return nil, ver end
+  if ver < 1 or ver > 5 then return nil, ver end
   local brain = { ver = ver, slots = {} }
   local base = 1 + nobj
   for ob = 1, nobj do
@@ -119,6 +119,12 @@ local function parse_brain(raw)
       local o = ob0 + (ob - 1) * 3
       brain.occ[ob] = { n = floats[o + 1], lo = floats[o + 2], hi = floats[o + 3] }
     end
+    if ver >= 5 then
+      brain.disc = {}
+      for ob = 1, nobj do
+        brain.disc[ob] = (floats[ob0 + nobj * 3 + ob] or 0) > 0
+      end
+    end
   end
   return brain
 end
@@ -135,12 +141,14 @@ local SLIDER_NAMES = {
   [18] = "lesion band type (0 dead / 1 efferent)", [19] = "OHC health",
   [20] = "IHC tau scale", [21] = "timbre source (0 raw / 1 ear)",
   [22] = "auto background", [23] = "time weight (log-IOI axis)",
+  [24] = "auto-discover",
 }
 
 -- ---- report ----------------------------------------------------------------
 
-local function slot_section(out, ob, nodes, ver)
+local function slot_section(out, ob, nodes, ver, disc)
   local label = (ver >= 2 and ob == BG) and "BG (the room)" or ("OBJECT " .. ob)
+  if disc then label = label .. " (self-discovered)" end
   if #nodes == 0 then return end
   local mmin, mmax, pmin, pmax = math.huge, -math.huge, math.huge, -math.huge
   local sal, hits = 0, 0
@@ -208,7 +216,7 @@ local function export()
           out[#out + 1] = string.format("\n---\n\n# instance %d -- track: %s\n", found, trname)
 
           out[#out + 1] = "\nregime (the brain means nothing without it):\n```\n"
-          for si = 11, 23 do
+          for si = 11, 24 do
             if SLIDER_NAMES[si] then
               local v = reaper.TrackFX_GetParam(tr, fx, si - 1)
               out[#out + 1] = string.format("%-40s %g\n", SLIDER_NAMES[si], v)
@@ -224,7 +232,7 @@ local function export()
               local any = false
               for ob, nodes in ipairs(brain.slots) do
                 if #nodes > 0 then any = true end
-                slot_section(out, ob, nodes, brain.ver)
+                slot_section(out, ob, nodes, brain.ver, brain.disc and brain.disc[ob])
                 local oc = brain.occ and brain.occ[ob]
                 if oc and oc.n > 0 and #nodes > 0 then
                   out[#out + 1] = string.format(
