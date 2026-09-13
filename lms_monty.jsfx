@@ -2245,6 +2245,87 @@ function mty_match_step(kmax) local(k, n, i, nb, fs, pred, tx, ty, tz,
   ) : 0);
 );
 
+function mty_ct_score(eb, net, rng, trn, ld) local(d) (
+  d = abs(eb[0] - net) / 8 + abs(eb[1] - rng) / 8
+    + abs(eb[2] - trn) / 4 + abs(eb[3] - ld) / 2;
+  max(0, 1 - d / 2);
+);
+
+// Phrase end: one glance. Compute the contour, learn it if a slot was
+// armed during the phrase, and score it against everyone's exemplars
+// both upright and in the mirror.
+function mty_contour_close() local(i, m, pm2, net, rng, trn, ld, mn, mx,
+                                   dprev, dcur, ob, e, k, s, si, bs) (
+  ph_n >= 3 ? (
+    mn = 1000; mx = -1000; trn = 0; dprev = 0;
+    i = 0;
+    loop(ph_n,
+      m = ph_buf[i * 2];
+      m < mn ? mn = m; m > mx ? mx = m;
+      i > 0 ? (
+        dcur = m - ph_buf[(i - 1) * 2];
+        abs(dcur) > 0.6 ? (
+          dprev != 0 && dcur * dprev < 0 ? trn += 1;
+          dprev = dcur;
+        );
+      );
+      i += 1;
+    );
+    net = ph_buf[(ph_n - 1) * 2] - ph_buf[0];
+    rng = mx - mn;
+    ld  = log(max((ph_buf[(ph_n - 1) * 2 + 1] - ph_buf[1]) * sai_hop
+                  / srate, 0.05)) / log(2);
+
+    // learn: the phrase belongs to whichever slot was armed in it
+    ph_armed >= 0 && ph_armed < MTY_BG ? (
+      k = mty_cexn[ph_armed];
+      k >= CEX_MAX ? k = 0;                 // ring over the oldest
+      e = mty_cex + (ph_armed * CEX_MAX + k) * CEX_STR;
+      e[0] = net; e[1] = rng; e[2] = trn; e[3] = ld; e[4] = ph_n;
+      mty_cexn[ph_armed] < CEX_MAX ? mty_cexn[ph_armed] += 1;
+    );
+
+    // score everyone, upright and mirrored
+    ob = 0;
+    loop(MTY_NOBJ - 1,
+      mty_ctc[ob] = 0; mty_cti[ob] = 0;
+      k = 0;
+      loop(mty_cexn[ob],
+        e = mty_cex + (ob * CEX_MAX + k) * CEX_STR;
+        s = mty_ct_score(e, net, rng, trn, ld);
+        s > mty_ctc[ob] ? mty_ctc[ob] = s;
+        s = mty_ct_score(e, -net, rng, trn, ld);
+        s > mty_cti[ob] ? mty_cti[ob] = s;
+        k += 1;
+      );
+      ob += 1;
+    );
+    mty_ct_at = mty_frames;
+
+    // the banner verdicts: best upright shape, or a mirror claim when
+    // the mirror beats every upright reading convincingly
+    bs = 0; si = -1;
+    ob = 0;
+    loop(MTY_NOBJ - 1,
+      mty_ctc[ob] > bs ? (bs = mty_ctc[ob]; si = ob;);
+      ob += 1;
+    );
+    mty_ct_ob = bs >= 0.60 ? si : -1;
+    mty_ct_sc = bs;
+    bs = 0; si = -1;
+    ob = 0;
+    loop(MTY_NOBJ - 1,
+      mty_cti[ob] > bs ? (bs = mty_cti[ob]; si = ob;);
+      ob += 1;
+    );
+    mty_ct_mir = (bs >= 0.70 && (mty_ct_ob < 0 || bs > mty_ct_sc + 0.15))
+                 ? si : -1;
+    mty_ct_mirsc = bs;
+  );
+  ph_n = 0;
+  ph_armed = -1;
+);
+
 // Silence: no percept, no testimony -- just the leak. The rate is a
 // parameter because a ROOM FRAME (percept present but explained by
 // the BG graph) is not silence and not evidence: the world staying
@@ -2397,86 +2478,6 @@ mty_cex  = mty_cexn + MTY_NOBJ;       // [ob*CEX_MAX*CEX_STR ...]
 mty_ctc  = mty_cex + MTY_NOBJ * CEX_MAX * CEX_STR;  // [ob] upright score
 mty_cti  = mty_ctc + MTY_NOBJ;        // [ob] mirrored score
 
-function mty_ct_score(eb, net, rng, trn, ld) local(d) (
-  d = abs(eb[0] - net) / 8 + abs(eb[1] - rng) / 8
-    + abs(eb[2] - trn) / 4 + abs(eb[3] - ld) / 2;
-  max(0, 1 - d / 2);
-);
-
-// Phrase end: one glance. Compute the contour, learn it if a slot was
-// armed during the phrase, and score it against everyone's exemplars
-// both upright and in the mirror.
-function mty_contour_close() local(i, m, pm2, net, rng, trn, ld, mn, mx,
-                                   dprev, dcur, ob, e, k, s, si, bs) (
-  ph_n >= 3 ? (
-    mn = 1000; mx = -1000; trn = 0; dprev = 0;
-    i = 0;
-    loop(ph_n,
-      m = ph_buf[i * 2];
-      m < mn ? mn = m; m > mx ? mx = m;
-      i > 0 ? (
-        dcur = m - ph_buf[(i - 1) * 2];
-        abs(dcur) > 0.6 ? (
-          dprev != 0 && dcur * dprev < 0 ? trn += 1;
-          dprev = dcur;
-        );
-      );
-      i += 1;
-    );
-    net = ph_buf[(ph_n - 1) * 2] - ph_buf[0];
-    rng = mx - mn;
-    ld  = log(max((ph_buf[(ph_n - 1) * 2 + 1] - ph_buf[1]) * sai_hop
-                  / srate, 0.05)) / log(2);
-
-    // learn: the phrase belongs to whichever slot was armed in it
-    ph_armed >= 0 && ph_armed < MTY_BG ? (
-      k = mty_cexn[ph_armed];
-      k >= CEX_MAX ? k = 0;                 // ring over the oldest
-      e = mty_cex + (ph_armed * CEX_MAX + k) * CEX_STR;
-      e[0] = net; e[1] = rng; e[2] = trn; e[3] = ld; e[4] = ph_n;
-      mty_cexn[ph_armed] < CEX_MAX ? mty_cexn[ph_armed] += 1;
-    );
-
-    // score everyone, upright and mirrored
-    ob = 0;
-    loop(MTY_NOBJ - 1,
-      mty_ctc[ob] = 0; mty_cti[ob] = 0;
-      k = 0;
-      loop(mty_cexn[ob],
-        e = mty_cex + (ob * CEX_MAX + k) * CEX_STR;
-        s = mty_ct_score(e, net, rng, trn, ld);
-        s > mty_ctc[ob] ? mty_ctc[ob] = s;
-        s = mty_ct_score(e, -net, rng, trn, ld);
-        s > mty_cti[ob] ? mty_cti[ob] = s;
-        k += 1;
-      );
-      ob += 1;
-    );
-    mty_ct_at = mty_frames;
-
-    // the banner verdicts: best upright shape, or a mirror claim when
-    // the mirror beats every upright reading convincingly
-    bs = 0; si = -1;
-    ob = 0;
-    loop(MTY_NOBJ - 1,
-      mty_ctc[ob] > bs ? (bs = mty_ctc[ob]; si = ob;);
-      ob += 1;
-    );
-    mty_ct_ob = bs >= 0.60 ? si : -1;
-    mty_ct_sc = bs;
-    bs = 0; si = -1;
-    ob = 0;
-    loop(MTY_NOBJ - 1,
-      mty_cti[ob] > bs ? (bs = mty_cti[ob]; si = ob;);
-      ob += 1;
-    );
-    mty_ct_mir = (bs >= 0.70 && (mty_ct_ob < 0 || bs > mty_ct_sc + 0.15))
-                 ? si : -1;
-    mty_ct_mirsc = bs;
-  );
-  ph_n = 0;
-  ph_armed = -1;
-);
 
 // One tick per SAI frame: claim if unclaimed, heartbeat, publish,
 // then read the field and rule. Everything through gmem; nothing
