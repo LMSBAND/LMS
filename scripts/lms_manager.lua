@@ -95,7 +95,7 @@ local TYPE_REGISTRY = {
   -- MONTY is the same kind of tap as CARFAC, one floor up: the SAI with a
   -- recognizer on it that learns auditory objects and holds a standing
   -- opinion instead of terminating.
-  [40] = {name = "MONTY",             cat = "analysis", sliders = 15, jsfx = "lms_monty.jsfx"},
+  [40] = {name = "MONTY",             cat = "analysis", sliders = 20, jsfx = "lms_monty.jsfx"},
 
   -- Satellites, keyed by name rather than number because they have no type id
   -- of their own. Without an entry here a plugin still scans and still appears,

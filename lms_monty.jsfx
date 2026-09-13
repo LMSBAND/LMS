@@ -212,6 +212,23 @@ slider13:1<0.5,3,0.1>-Tolerance scale
 slider14:0.97<0.8,1,0.005>-Silence decay per frame
 slider15:0<0,8,1>-Learn slot (0 = off)
 
+// ---- LESIONS (audiomonty/lesions.py, ported) ----
+// Hearing loss as configuration: every one is a knob on the published
+// CARFAC model, nothing ad hoc, and the predictions live in MontySAI's
+// docs/damaged_ear_predictions.md. The suite already had two of the
+// five -- AGC open (slider5) is L5 recruitment, channel density
+// (slider10) is L4-flavored spectral starvation. These are the rest.
+// VISIBLE sliders on purpose: lesions are experiment parameters, and
+// an experiment parameter you cannot see is a lie waiting to happen.
+// Efferent politics, from the Python: a lesion is fate, an efferent is
+// a decision -- same physical knob (OHC undamping over a place range),
+// so the band has a type switch instead of two bands.
+slider16:0<0,8000,50>Lesion band lo (Hz, 0 = off)
+slider17:2000<100,12000,50>Lesion band hi (Hz)
+slider18:0<0,1,1{Dead region (no neurons),Efferent suppress (OHC x0.25)}>Lesion band type
+slider19:1<0,1,0.05>OHC health (undamping scale, 1 = healthy)
+slider20:1<1,8,0.5>IHC tau scale (1 = healthy, TFS blurs as it rises)
+
 // Audio passes through untouched. This is a MONITOR: the cochlea and the
 // image are a tap off the signal, and the thing you hear is the thing you
 // fed it, so the picture and your ears are looking at the same object.
@@ -503,6 +520,14 @@ function ihc_detect(x) local(z, z2, z3) (
 function design_ihc() local(g1max, r1min, c1, r1, g10, r10, rest_i1, cap1_v,
                             max_vrecep, g2max, r2min, c2, r2, sat_i2,
                             rest_vrecep, g20, r20, rest_i2, cap2_v) (
+  // L3, TFS loss: the taus are design parameters, so redesign, don't
+  // poke state (lesions.py's own rule). Scaling the three the Python
+  // scales -- lpf, tau1_in, tau1_out -- drops the polarity corner
+  // (corner = 0.656/tau1_in) and blurs fine structure. tau2 untouched.
+  ihc_tau_lpf  = 0.000080 * slider20;
+  ihc_tau1_in  = 0.000200 * slider20;
+  ihc_tau1_out = 0.000500 * slider20;
+
   g1max = ihc_detect(10);            // conductance at a very high level
   r1min = 1 / g1max;
   c1 = ihc_tau1_out * g1max;         // capacitor for min depletion tau
@@ -927,12 +952,17 @@ function ear_step(x, use_nap) local(ch, v, r, z1o, z2o, io, z, zz2, zz3,
 
     // the recognizer's timbre pathway: mean NAP over the hop, so the
     // feature averages over the note's sustain instead of wearing the
-    // strobe instant's attack (the audio_sm lesson, kept)
-    nap_acc[ch] += napv;
+    // strobe instant's attack (the audio_sm lesson, kept). Masked:
+    // timbre is nerve, and dead places say nothing -- which also fixes
+    // the caveat lesions.py had to state, where raw-observation timbre
+    // handed the LM a side channel around the lesion. Here the timbre
+    // pathway passes THROUGH the ear, so damage reaches it honestly.
+    nap_acc[ch] += napv * les_mask[ch];
 
     // one column of nerve into the SAI ring, rectified (see @sample for
     // why a signed trigger source would halve-period the image)
-    sai_ib[ch * sai_ring + sai_wp] = max(use_nap ? napv : v, 0);
+    sai_ib[ch * sai_ring + sai_wp] =
+      max(use_nap ? napv * les_mask[ch] : v, 0);
 
     ch += 1;
   );
@@ -1762,6 +1792,33 @@ function mty_silence() local(i) (
 p_tim = nap_mean + MAX_CH;        // 4 slots of percept timbre
 mty_trail = p_tim + 8;            // 64 x (pitch, place, frame stamp): the
 MTY_TRAILN = 64;                  // recent path, for the graph view only
+les_mask = mty_trail + MTY_TRAILN * 3;   // [ch] 1 = neurons alive
+
+// ---- LESIONS, APPLIED ----
+// Runs after design() rebuilds pristine coefficients, before car_reset
+// reseeds state from them -- the same order the Python enforces (scale
+// zr_coeffs, then reseed zb_memory from the scaled copy).
+//
+// THE MASK IS NEURAL, NOT MECHANICAL. A dead region is dead inner hair
+// cells: the membrane above it still moves, the nerve says nothing. So
+// the mask zeroes the NAP's contributions (ring write in NAP mode, and
+// the timbre accumulator, which is nerve by definition) and leaves the
+// BM trigger source alone -- switch to BM (slider7) and the dead region
+// audibly "heals", which is not a bug, it is what a cochlear microphonic
+// measurement would show. The AGC also keeps seeing the unmasked NAP,
+// exactly as the reference runs before the Python masks post-hoc.
+function apply_lesions() local(ch, pf, s, inband) (
+  ch = 0;
+  loop(n_ch,
+    pf = pole_freqs[ch];
+    inband = slider16 > 0 && pf >= slider16 && pf <= slider17;
+    s = slider19;                              // L2, global OHC loss
+    inband && slider18 >= 0.5 ? s *= 0.25;     // efferent suppression
+    s != 1 ? c_zr[ch] *= s;
+    les_mask[ch] = (inband && slider18 < 0.5) ? 0 : 1;   // L1 dead region
+    ch += 1;
+  );
+);
 
 // slot colors, shared by the graph view and the strip so a dot and its
 // bar read as the same object
@@ -1791,6 +1848,7 @@ sai_q_mt = slider10 >= 0.5 ? 0.20 : 0.15;
 
 build_poles();
 design();
+apply_lesions();
 design_ihc();
 design_agc();
 car_reset();
@@ -1821,6 +1879,11 @@ sai_last_seg = slider3;
 sai_last_nt  = slider4;
 sai_last_log = slider6;
 sai_last_dens = slider10;
+les_last_lo   = slider16;
+les_last_hi   = slider17;
+les_last_type = slider18;
+les_last_ohc  = slider19;
+les_last_tau  = slider20;
 
 @slider
 
@@ -1841,6 +1904,21 @@ sai_last_dens = slider10;
   sai_last_nt  = slider4;
   sai_last_log = slider6;
   sai_last_dens = slider10;
+  sai_dirty = 1;
+);
+
+// A lesion is a redesign of the ear, not a poke at its state, so it
+// takes the same flag-and-wait path as a density change: raise the
+// flag, let the audio thread rebuild at a frame boundary.
+(slider16 != les_last_lo || slider17 != les_last_hi
+ || slider18 != les_last_type || slider19 != les_last_ohc
+ || slider20 != les_last_tau) ? (
+  les_last_lo   = slider16;
+  les_last_hi   = slider17;
+  les_last_type = slider18;
+  les_last_ohc  = slider19;
+  les_last_tau  = slider20;
+  les_dirty = 1;
   sai_dirty = 1;
 );
 
@@ -1888,12 +1966,14 @@ slider1 < 0.5 ? (
       // because every SAI stride is n_ch-sized. Expensive, audible as
       // one dropped frame, and only ever caused by a human clicking a
       // button that says it changes the number of channels.
-      (slider10 >= 0.5 ? 1.0 : 0.5) != erb_per_step ? (
+      ((slider10 >= 0.5 ? 1.0 : 0.5) != erb_per_step || les_dirty) ? (
+        les_dirty = 0;
         erb_per_step = slider10 >= 0.5 ? 1.0 : 0.5;
         sai_q_ev = slider10 >= 0.5 ? 0.20 : 0.25;
         sai_q_mt = slider10 >= 0.5 ? 0.20 : 0.15;
         build_poles();
         design();
+        apply_lesions();
         design_ihc();
         design_agc();
         car_reset();
@@ -2356,6 +2436,17 @@ mty_dropped > 0 ? (
   gfx_x = gfx_w - 150; gfx_y = gmyy + 7;
   gfx_drawstr("dropped ");
   gfx_drawnumber(mty_dropped, 0);
+);
+
+// the ear's damage is never allowed to be invisible: any active lesion
+// wears a flag next to the verdict it might be shaping
+(slider16 > 0 || slider19 < 1 || slider20 > 1) ? (
+  gfx_r = 0.95; gfx_g = 0.35; gfx_b = 0.30;
+  gfx_x = gfx_w - 290; gfx_y = gmyy + 7;
+  gfx_drawstr("EAR LESIONED");
+  slider16 > 0 ? gfx_drawstr(slider18 < 0.5 ? "  dead band" : "  efferent");
+  slider19 < 1 ? gfx_drawstr("  ohc");
+  slider20 > 1 ? gfx_drawstr("  tau");
 );
 
 // eight slots: nodes held, LEARN arm, CLR (armed slots only), evidence
