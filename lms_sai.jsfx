@@ -1142,6 +1142,20 @@ function sai_stab_ch(c) local(rowb, imgb, w, wo, tt, k, pv, v, alpha, oma,
 // worth about 1.4 cents at the bottom of the range. Only after BOTH of
 // these are the cents in the log worth writing down.
 
+// KNOWN BIAS, MEASURED 2026-09-13, on the record: the 3-cent accuracy
+// claim above is true of the TRACKER, not the ear -- sai_verify.py
+// feeds idealized synthetic nerve rows straight into the SAI. Run
+// pure sines through the FULL cochlea first and the readout is biased,
+// frequency- and level-dependent, AGC open or closed:
+//     392 Hz  -3c    262 Hz  -3c    196 Hz +16c
+//     147 Hz +26c    110 Hz +40c     82 Hz -64c
+// The ear itself reads sharp through the low mids and flips flat at
+// the bottom; quieter input biases less. Recognition built on this map
+// is untouched (learn and match share the bias, it cancels); the NOTE
+// NAMES AND CENTS on screen are not calibrated below about C4 and
+// should not be trusted blind there. Candidate real fix: estimate lag
+// from the harmonic teeth at 2T/3T; unbuilt, deliberately.
+
 // The tallest marginal value within +-1.5% of a target lag. The window
 // is a tuning tolerance, not a search: wide enough that a guitar's
 // intonation cannot walk a real tooth out of it, narrow enough that a

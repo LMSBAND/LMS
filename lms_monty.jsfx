@@ -1700,6 +1700,15 @@ function mty_place_at(f) local(i, i0, i1, v) (
   v;
 );
 
+// KNOWN PITCH BIAS, documented in lms_sai.jsfx's tracker essay
+// (measured 2026-09-13): the full ear reads sharp through the low
+// mids (+16c at 196 Hz, +40c at 110 Hz) and flat at the bottom
+// (-64c at 82 Hz), level-dependent. RECOGNITION IS UNTOUCHED -- the
+// graphs and the percepts share the map, so the bias cancels -- but
+// node pitch names in the export and on screen are uncalibrated
+// below about C4. The +40-something-cent clusters in exported brains
+// are this, not the guitar.
+
 // ---- THE PERCEPT ----
 // One feature-at-location per salient frame. sai_track has already done
 // the honest part -- first-peak-over-threshold with the 1.6x salience
