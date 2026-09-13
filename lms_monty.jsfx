@@ -2243,12 +2243,16 @@ function mty_match_step(kmax) local(k, n, i, nb, fs, pred, tx, ty, tz,
   ) : 0);
 );
 
-// Silence: no percept, no testimony -- just the leak, everywhere.
-function mty_silence() local(i) (
+// Silence: no percept, no testimony -- just the leak. The rate is a
+// parameter because a ROOM FRAME (percept present but explained by
+// the BG graph) is not silence and not evidence: the world staying
+// the same while the lick breathes. Space is part of the lick
+// (Bryan, 2026-09-13), so room frames barely leak at all.
+function mty_silence(rate) local(i) (
   i = 0;
-  loop(MTY_NOBJ * MTY_NMAX, mty_ev[i] *= slider14; i += 1;);
+  loop(MTY_NOBJ * MTY_NMAX, mty_ev[i] *= rate; i += 1;);
   i = 0;
-  loop(MTY_NOBJ, mty_E[i] *= slider14; i += 1;);
+  loop(MTY_NOBJ, mty_E[i] *= rate; i += 1;);
   mty_gapf += 1;
   // silence past the path gap also breaks the onset chain (the next
   // note's interval would be measured against a different take) and
@@ -2746,6 +2750,20 @@ slider1 < 0.5 ? (
       lv_loud = max(p_lv, lv_loud * 0.995);
 
       mty_percept();
+
+      // ROOM FRAMES ARE A HOLD (Bryan: "a correct id followed by
+      // 'explained by background noise' is the same as holding the
+      // same object"). A percept the taught room explains at 0.80+
+      // is the world staying the same, not testimony: objects
+      // neither gain nor lose (gentle 0.9995 vs the real leak), the
+      // displacement chain is NOT polluted (before this, the hum
+      // hijacked lp and every phrase re-entry measured its first
+      // displacement FROM THE HUM -- the confidence sawtooth), and
+      // the IOI across the rest stays part of the lick. Requires a
+      // deliberately taught room; an empty BG explains nothing.
+      p_ok && mty_n[MTY_BG] >= 8 && mty_bg_fs() > 0.80 ? (
+        mty_silence(0.9995);
+      ) :
       p_ok ? (
         // THE ONSET CLOCK. An onset counts only when the note PROVES
         // itself -- hold of 3, the note log's own bar -- and is then
@@ -2858,7 +2876,7 @@ slider1 < 0.5 ? (
         mty_gapf = 0;
         (sai_hold == 3 || (sai_hold > 3 && sai_hold % 43 == 0)) ?
           mty_start_match();
-      ) : mty_silence();
+      ) : mty_silence(slider14);
 
       // the flinch log: one verdict snapshot per frame, stamped with
       // the transport's beat. The evidence is last completed walk's
