@@ -309,6 +309,18 @@ out_pin:right
 
 @init
 
+// THE MACHINE THAT NEVER HALTS MUST ALSO NEVER BE HALTED. By default
+// JSFX re-runs @init on every play start and seek -- and a LOOP WRAP
+// IS A SEEK, so every loop pass wiped the evidence, re-seeded from
+// features alone, and handed the restart to the home resident just as
+// the correct object had compounded its margin (Bryan: "the meters
+// report the correct but keep getting stomped on" -- measured on the
+// swapped-scales rig, 2026-09-13). ext_noinit makes @init mean LOAD,
+// once. Sample-rate changes still re-init, as they must: the designs
+// are srate-derived. gmem was never the suspect -- it is session-
+// global and survives everything.
+ext_noinit = 1;
+
 MAX_CH = 128;
 
 // ---- MEMORY LAYOUT ----
