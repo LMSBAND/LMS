@@ -92,7 +92,7 @@ local function parse_brain(raw)
   local nobj = ver == 1 and NOBJ_V1 or NOBJ_V2
   local stride = ver >= 3 and 9 or 8      -- v3 added z (log2 IOI seconds)
   -- v4 appends the occurrence memory after the node block: 3 per slot
-  if ver < 1 or ver > 6 then return nil, ver end
+  if ver < 1 or ver > 7 then return nil, ver end
   local brain = { ver = ver, slots = {} }
   local base = 1 + nobj
   for ob = 1, nobj do
@@ -137,6 +137,11 @@ local function parse_brain(raw)
           if v > 0 then cnt = cnt + 1; walked = walked + v end
         end
         brain.edges[ob] = { n = cnt, walked = walked }
+      end
+      if ver >= 7 then
+        brain.auth = {}
+        local a0 = e0 + nobj * NMAX * NMAX
+        for ob = 1, nobj do brain.auth[ob] = floats[a0 + ob] or 1 end
       end
     end
   end
@@ -257,6 +262,12 @@ local function export()
                   out[#out + 1] = string.format(
                     "order memory: %d directed transitions, walked %d times\n",
                     eg.n, math.floor(eg.walked + 0.5))
+                end
+                local au = brain.auth and brain.auth[ob]
+                if au and au < 0.99 and #nodes > 0 then
+                  out[#out + 1] = string.format(
+                    "home authority: %d%%%s\n", math.floor(au * 100 + 0.5),
+                    au < 0.5 and "  (shy: home rule declines it)" or "")
                 end
               end
               if not any then out[#out + 1] = "\n(no graphs taught yet)\n" end

@@ -1679,6 +1679,7 @@ function mty_clear(ob) (
   mty_disc[ob] = 0;
   memset(mty_edge + ob * MTY_NMAX * MTY_NMAX, 0, MTY_NMAX * MTY_NMAX);
   mty_lastn[ob] = -1;
+  mty_auth[ob] = 1;          // a fresh graph starts unashamed
 );
 
 // Is this object on its own learned bars right now (one bar of slack
@@ -2032,6 +2033,13 @@ function mty_verdict() local(ob, e) (
     && (mty_sec < 0 || mty_bestE > 1.15 * mty_secE) ? (
     mty_cm_ob != mty_best ? (mty_cm_ob = mty_best; mty_cm_cred = 0;);
     mty_cm_cred += 1;
+    // every frame the away object wins raw, the home residents it is
+    // beating get a little shyer
+    ob = 0;
+    loop(MTY_NOBJ - 1,
+      ob != mty_best && mty_home(ob) ? mty_auth[ob] *= 0.999;
+      ob += 1;
+    );
     mty_cm_cred >= floor(4 * srate / sai_hop) ? (
       beat_position < mty_occ[mty_best * 3 + 1]
         ? mty_occ[mty_best * 3 + 1] = beat_position;
@@ -2041,9 +2049,21 @@ function mty_verdict() local(ob, e) (
       mty_cm_note = mty_frames;
       mty_cm_who = mty_best;
       mty_cm_cred = 0;
+      // losing your territory in public is humbling: the displaced
+      // residents take the big hit
+      ob = 0;
+      loop(MTY_NOBJ - 1,
+        ob != mty_best && mty_home(ob) ? mty_auth[ob] *= 0.6;
+        ob += 1;
+      );
     );
   ) : (
     mty_cm_cred *= 0.9995;     // the challenge is remembered, fading
+  );
+  // holding your own ground rebuilds authority, slowly -- trust is
+  // spent in seconds and earned back in minutes
+  mty_best >= 0 && mty_home(mty_best) && mty_bestE > 0.35 ? (
+    mty_auth[mty_best] += (1 - mty_auth[mty_best]) * 0.0005;
   );
 );
 
@@ -2209,6 +2229,17 @@ FED_SIZE     = 64;
 FED_VETOFRAC = 0.25;
 fed_last  = mty_lastn + MTY_NOBJ;     // [slot] last-seen heartbeat
 fed_stamp = fed_last + FED_NSLOT;     // [slot] my frame when it moved
+
+// ---- HOME AUTHORITY: not being right makes you shy ----
+// (Bryan, 2026-09-13.) The challenger already remembers losing; this
+// is the resident remembering too. Every frame an away object beats a
+// home resident raw, the resident's authority erodes; an annexation
+// on its bars takes 40% in one bite; winning at home rebuilds it
+// slowly. Home rule only breaks a near-tie for a resident whose
+// authority is above half -- a territory defended by nothing but the
+// map eventually stops being defended by the map. Persisted with the
+// graphs: shyness is learned, and it should survive a save.
+mty_auth = fed_stamp + FED_NSLOT;     // [ob] 0..1, starts at 1
 
 // One tick per SAI frame: claim if unclaimed, heartbeat, publish,
 // then read the field and rule. Everything through gmem; nothing
@@ -2401,6 +2432,14 @@ mty_disc_ob = -1;
 mty_nov_run = 0;
 mty_i = 0;
 loop(MTY_NOBJ, mty_lastn[mty_i] = -1; mty_i += 1;);
+// authority starts full on a fresh instance only -- @init re-runs on
+// transport and must not absolve anyone; @serialize restores saved
+// shyness after this
+mty_auth_init < 1 ? (
+  mty_auth_init = 1;
+  mty_i = 0;
+  loop(MTY_NOBJ, mty_auth[mty_i] = 1; mty_i += 1;);
+);
 
 // The change-detect mirrors, seeded consistent with the sliders they
 // watch -- the same trap lms_carfac.jsfx documents for its monitor trim,
@@ -3129,8 +3168,10 @@ mty_best >= 0 && mty_bestE > 0.30 ? (
     // the resident takes it and the challenger is overruled. The raw
     // race stays visible in the bars below; the prior broke a tie, it
     // did not win a race.
-    gmhb = mty_home(mty_best);
-    gmhs = mty_home(mty_sec);
+    // authority gates the tie-break: a resident that keeps losing at
+    // home stops being defended by the map
+    gmhb = mty_home(mty_best) && mty_auth[mty_best] > 0.5;
+    gmhs = mty_home(mty_sec) && mty_auth[mty_sec] > 0.5;
     gmhb && !gmhs ? (
       gfx_r = 0.35; gfx_g = 0.95; gfx_b = 0.55;
       gfx_drawstr("MONTY   HEARING  OBJECT ");
@@ -3333,6 +3374,12 @@ loop(MTY_NOBJ,
     gfx_r = 0.60; gfx_g = 0.64; gfx_b = 0.68;
     gfx_x = 190 + gmbw; gfx_y = gmyr + 2;
     gfx_drawnumber(gme * 100, 0);
+    // a shy object says so: authority below half shows next to the
+    // evidence, so a bar propped up by nothing reads that way
+    gmr != MTY_BG && mty_auth[gmr] < 0.5 ? (
+      gfx_r = 0.85; gfx_g = 0.50; gfx_b = 0.30;
+      gfx_drawstr("  shy");
+    );
   );
 
   gmr += 1;
@@ -3445,14 +3492,16 @@ last_cap = mouse_cap;
 // chunks load with zero edges: an old brain at order weight > 0 gets
 // a uniform (1 - w) path handicap until retaught, so either reteach
 // or hold the weight at 0 for old brains.
-mser_v = 6;
+// v7 added home authority -- shyness is learned, so it saves.
+mser_v = 7;
 file_var(0, mser_v);
-mser_v >= 3 && mser_v <= 6 ? (
+mser_v >= 3 && mser_v <= 7 ? (
   file_mem(0, mty_n, MTY_NOBJ);
   file_mem(0, mty_nodes, MTY_NOBJ * MTY_NMAX * MTY_STRIDE);
   mser_v >= 4 ? file_mem(0, mty_occ, MTY_NOBJ * 3);
   mser_v >= 5 ? file_mem(0, mty_disc, MTY_NOBJ);
   mser_v >= 6 ? file_mem(0, mty_edge, MTY_NOBJ * MTY_NMAX * MTY_NMAX);
+  mser_v >= 7 ? file_mem(0, mty_auth, MTY_NOBJ);
 ) : (mser_v == 1 || mser_v == 2) ? (
   mser_no = mser_v == 1 ? 8 : MTY_NOBJ;
   file_mem(0, mty_n, mser_no);
