@@ -2262,17 +2262,21 @@ slider1 < 0.5 ? (
 
       mty_percept();
       p_ok ? (
-        // THE ONSET CLOCK. sai_hold resets to 0 the frame the pitch
-        // moves a quarter tone, so hold==0 IS note onset. z = log2 of
-        // the interval since the previous onset -- every frame of a
-        // held note carries its onset's z. Rests shorter than the
-        // 1-second path gap are rhythm and count inside the interval;
-        // longer silence orphans the next onset (timeless sentinel).
-        sai_hold == 0 ? (
+        // THE ONSET CLOCK. An onset counts only when the note PROVES
+        // itself -- hold of 3, the note log's own bar -- and is then
+        // backdated to where the hold began. The first version fired
+        // on every hold reset, and the tracker thrashes between
+        // notes, so every measured interval was "one frame ago": the
+        // first exported brain read ioi 0.01s on every node, rhythm
+        // recorded as pure noise. The export caught it. Rests shorter
+        // than the 1-second path gap are rhythm and count inside the
+        // interval; longer silence orphans the next onset (timeless).
+        sai_hold == 3 ? (
           mty_curz = mty_last_onf >= 0
-            ? log((mty_frames - mty_last_onf) * sai_hop / srate) / log(2)
+            ? log((mty_frames - 3 - mty_last_onf) * sai_hop / srate)
+              / log(2)
             : MTY_ZNONE;
-          mty_last_onf = mty_frames;
+          mty_last_onf = mty_frames - 3;
         );
         p_z = mty_curz;
 
