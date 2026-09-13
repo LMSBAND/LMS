@@ -91,7 +91,8 @@ local function parse_brain(raw)
   local ver = math.floor(floats[1] + 0.5)
   local nobj = ver == 1 and NOBJ_V1 or NOBJ_V2
   local stride = ver >= 3 and 9 or 8      -- v3 added z (log2 IOI seconds)
-  if ver < 1 or ver > 3 then return nil, ver end
+  -- v4 appends the occurrence memory after the node block: 3 per slot
+  if ver < 1 or ver > 4 then return nil, ver end
   local brain = { ver = ver, slots = {} }
   local base = 1 + nobj
   for ob = 1, nobj do
@@ -110,6 +111,14 @@ local function parse_brain(raw)
       }
     end
     brain.slots[ob] = nodes
+  end
+  if ver >= 4 then
+    local ob0 = base + nobj * NMAX * stride
+    brain.occ = {}
+    for ob = 1, nobj do
+      local o = ob0 + (ob - 1) * 3
+      brain.occ[ob] = { n = floats[o + 1], lo = floats[o + 2], hi = floats[o + 3] }
+    end
   end
   return brain
 end
@@ -216,6 +225,11 @@ local function export()
               for ob, nodes in ipairs(brain.slots) do
                 if #nodes > 0 then any = true end
                 slot_section(out, ob, nodes, brain.ver)
+                local oc = brain.occ and brain.occ[ob]
+                if oc and oc.n > 0 and #nodes > 0 then
+                  out[#out + 1] = string.format(
+                    "learned on the timeline at beats %.1f .. %.1f\n", oc.lo, oc.hi)
+                end
               end
               if not any then out[#out + 1] = "\n(no graphs taught yet)\n" end
             else

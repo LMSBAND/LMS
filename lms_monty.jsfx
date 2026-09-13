@@ -1631,6 +1631,23 @@ function mty_clear(ob) (
   memset(mty_nodes + ob * MTY_NMAX * MTY_STRIDE, 0, MTY_NMAX * MTY_STRIDE);
   memset(mty_ev + ob * MTY_NMAX, 0, MTY_NMAX);
   mty_E[ob] = 0;
+  mty_occ[ob * 3] = 0;
+);
+
+// While a slot is being taught with the transport rolling, remember
+// the beat span it was taught over. BG excepted: the room is
+// everywhere, a place has no address inside the arrangement.
+function mty_occ_note(ob) (
+  ob != MTY_BG && (play_state & 1) ? (
+    mty_occ[ob * 3] <= 0 ? (
+      mty_occ[ob * 3 + 1] = beat_position;
+      mty_occ[ob * 3 + 2] = beat_position;
+    ) : (
+      beat_position < mty_occ[ob * 3 + 1] ? mty_occ[ob * 3 + 1] = beat_position;
+      beat_position > mty_occ[ob * 3 + 2] ? mty_occ[ob * 3 + 2] = beat_position;
+    );
+    mty_occ[ob * 3] += 1;
+  );
 );
 
 // The mean NAP at the membrane place of a frequency: walk the descending
@@ -1972,6 +1989,15 @@ mty_hist = ser_scr + 9 * 96 * 8;   // the default hop. Per frame:
                               // residual with a timestamp, drawable
                               // against the bar lines
 
+// ---- OCCURRENCE MEMORY: where on the timeline an object was taught ----
+// The graph is WHAT the object is; this is WHERE it lived when learned.
+// Deliberately not in the graph's geometry -- swap two sections of the
+// arrangement and the object still recognizes (log-IOI is local), and
+// THIS layer is what lets the verdict add "learned at bar 1, hearing
+// it at bar 5". Per slot: [count, lo beat, hi beat]; count 0 = never
+// taught with the transport rolling, and then it says nothing.
+mty_occ = mty_hist + MTY_HISTN * 4;
+
 // ---- LESIONS, APPLIED ----
 // Runs after design() rebuilds pristine coefficients, before car_reset
 // reseeds state from them -- the same order the Python enforces (scale
@@ -2276,8 +2302,10 @@ slider1 < 0.5 ? (
             // the room takes everything, teaching an object skips any
             // percept the room's graph already explains at 0.80+
             slider15 >= 1 && slider15 <= MTY_NOBJ ? (
-              (slider15 - 1 == MTY_BG || mty_bg_fs() < 0.80) ?
+              (slider15 - 1 == MTY_BG || mty_bg_fs() < 0.80) ? (
                 mty_learn(slider15 - 1);
+                mty_occ_note(slider15 - 1);
+              );
             );
           );
         );
@@ -2727,6 +2755,26 @@ mty_best >= 0 && mty_bestE > 0.30 ? (
       gfx_drawnumber(mty_sec + 1, 0); gfx_drawstr(" at ");
       gfx_drawnumber(mty_secE * 100, 0); gfx_drawstr("%");
     );
+    // the occurrence readout: the object is recognized WHEREVER it
+    // plays (the graph is portable); this line is the brain noticing
+    // the arrangement moved it. Orange when now is outside learned.
+    (play_state & 1) && mty_occ[mty_best * 3] > 0 ? (
+      gblo = floor(mty_occ[mty_best * 3 + 1] / max(ts_num, 1)) + 1;
+      gbhi = floor(mty_occ[mty_best * 3 + 2] / max(ts_num, 1)) + 1;
+      gbcur = floor(beat_position / max(ts_num, 1)) + 1;
+      gbcur < gblo || gbcur > gbhi ? (
+        gfx_r = 1.0; gfx_g = 0.72; gfx_b = 0.30;
+        gfx_drawstr("    learned at bars ");
+        gfx_drawnumber(gblo, 0); gfx_drawstr("-"); gfx_drawnumber(gbhi, 0);
+        gfx_drawstr(" -- NOW AT bar ");
+        gfx_drawnumber(gbcur, 0);
+      ) : (
+        gfx_r = 0.50; gfx_g = 0.54; gfx_b = 0.58;
+        gfx_drawstr("    bar ");
+        gfx_drawnumber(gbcur, 0);
+        gfx_drawstr(", where it was learned");
+      );
+    );
   );
 ) : (
   gfx_r = 0.44; gfx_g = 0.47; gfx_b = 0.52;
@@ -2908,14 +2956,15 @@ last_cap = mouse_cap;
 // with the transport; the graphs are what was LEARNED, in semitones and
 // octaves, so a session saved at one rate or channel density reloads
 // true at another. Rides project save and preset save both.
-// v3 grew the node stride to 9 (z: log2 inter-onset interval). v1 (8
-// slots) and v2 (9 slots) chunks land in a stride-8 scratch and are
-// re-strided in, timeless.
-mser_v = 3;
+// v3 grew the node stride to 9 (z: log2 inter-onset interval); v4
+// added the occurrence memory. v1 (8 slots) and v2 (9 slots) chunks
+// land in a stride-8 scratch and are re-strided in, timeless.
+mser_v = 4;
 file_var(0, mser_v);
-mser_v == 3 ? (
+mser_v == 3 || mser_v == 4 ? (
   file_mem(0, mty_n, MTY_NOBJ);
   file_mem(0, mty_nodes, MTY_NOBJ * MTY_NMAX * MTY_STRIDE);
+  mser_v == 4 ? file_mem(0, mty_occ, MTY_NOBJ * 3);
 ) : (mser_v == 1 || mser_v == 2) ? (
   mser_no = mser_v == 1 ? 8 : MTY_NOBJ;
   file_mem(0, mty_n, mser_no);
