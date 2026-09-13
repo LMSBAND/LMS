@@ -1695,6 +1695,8 @@ function mty_clear(ob) (
   memset(mty_edge + ob * MTY_NMAX * MTY_NMAX, 0, MTY_NMAX * MTY_NMAX);
   mty_lastn[ob] = -1;
   mty_auth[ob] = 1;          // a fresh graph starts unashamed
+  mty_cexn[ob] = 0;
+  memset(mty_cex + ob * CEX_MAX * CEX_STR, 0, CEX_MAX * CEX_STR);
 );
 
 // Is this object on its own learned bars right now (one bar of slack
@@ -2265,6 +2267,9 @@ function mty_silence(rate) local(i) (
     // predecessor, in any object's story
     i = 0;
     loop(MTY_NOBJ, mty_lastn[i] = -1; i += 1;);
+    // the phrase is over: one glance at its shape (idempotent --
+    // the close consumes the buffer)
+    mty_contour_close();
   );
   mty_verdict();
 );
@@ -2365,6 +2370,113 @@ mty_Epos = mty_cmc + MTY_NOBJ;        // [ob] argmax evidence node: WHERE
                                       // on the object the sound is now,
                                       // which makes its strongest
                                       // outgoing edge a PREDICTION
+
+// ---- THE EYEBALLER: contour, the glance-band ----
+// Dowling's result, as a sensor: melodies are remembered by contour
+// -- up, down, how many turns -- before intervals. The edge-walker is
+// the hand (local, exact, brittle to one wrong note); this is the eye
+// (global, coarse, blind to details), and independent failure modes
+// are what make a second witness worth hearing. A contour percept is
+// born at each PHRASE END from the phrase's proven notes: net rise,
+// range, turn count, log2 duration -- no absolute pitch, so
+// transposition-blind by construction, and tempo-tolerant through
+// the log. Matched against a few exemplars per object (learned only
+// while that slot is armed). And the mirror comes free: inversion
+// negates net, so the pose readout that died twice in unordered form
+// (clouds have no direction, tonal sets no handedness) lives here,
+// because contour is the cheapest order-bearing statistic there is.
+// WITNESS, NOT FILTER: it breaks TORN when home rule abstains, it
+// files opinions in banners, it never touches the evidence. The
+// glance picks the draft; the walk keeps the gavel.
+PH_MAX   = 64;
+ph_buf   = mty_Epos + MTY_NOBJ;       // [note * 2]: pitch, frame
+CEX_MAX  = 8;                         // exemplars per object
+CEX_STR  = 5;                         // net, range, turns, log2dur, n
+mty_cexn = ph_buf + PH_MAX * 2;       // [ob] exemplar counts
+mty_cex  = mty_cexn + MTY_NOBJ;       // [ob*CEX_MAX*CEX_STR ...]
+mty_ctc  = mty_cex + MTY_NOBJ * CEX_MAX * CEX_STR;  // [ob] upright score
+mty_cti  = mty_ctc + MTY_NOBJ;        // [ob] mirrored score
+
+function mty_ct_score(eb, net, rng, trn, ld) local(d) (
+  d = abs(eb[0] - net) / 8 + abs(eb[1] - rng) / 8
+    + abs(eb[2] - trn) / 4 + abs(eb[3] - ld) / 2;
+  max(0, 1 - d / 2);
+);
+
+// Phrase end: one glance. Compute the contour, learn it if a slot was
+// armed during the phrase, and score it against everyone's exemplars
+// both upright and in the mirror.
+function mty_contour_close() local(i, m, pm2, net, rng, trn, ld, mn, mx,
+                                   dprev, dcur, ob, e, k, s, si, bs) (
+  ph_n >= 3 ? (
+    mn = 1000; mx = -1000; trn = 0; dprev = 0;
+    i = 0;
+    loop(ph_n,
+      m = ph_buf[i * 2];
+      m < mn ? mn = m; m > mx ? mx = m;
+      i > 0 ? (
+        dcur = m - ph_buf[(i - 1) * 2];
+        abs(dcur) > 0.6 ? (
+          dprev != 0 && dcur * dprev < 0 ? trn += 1;
+          dprev = dcur;
+        );
+      );
+      i += 1;
+    );
+    net = ph_buf[(ph_n - 1) * 2] - ph_buf[0];
+    rng = mx - mn;
+    ld  = log(max((ph_buf[(ph_n - 1) * 2 + 1] - ph_buf[1]) * sai_hop
+                  / srate, 0.05)) / log(2);
+
+    // learn: the phrase belongs to whichever slot was armed in it
+    ph_armed >= 0 && ph_armed < MTY_BG ? (
+      k = mty_cexn[ph_armed];
+      k >= CEX_MAX ? k = 0;                 // ring over the oldest
+      e = mty_cex + (ph_armed * CEX_MAX + k) * CEX_STR;
+      e[0] = net; e[1] = rng; e[2] = trn; e[3] = ld; e[4] = ph_n;
+      mty_cexn[ph_armed] < CEX_MAX ? mty_cexn[ph_armed] += 1;
+    );
+
+    // score everyone, upright and mirrored
+    ob = 0;
+    loop(MTY_NOBJ - 1,
+      mty_ctc[ob] = 0; mty_cti[ob] = 0;
+      k = 0;
+      loop(mty_cexn[ob],
+        e = mty_cex + (ob * CEX_MAX + k) * CEX_STR;
+        s = mty_ct_score(e, net, rng, trn, ld);
+        s > mty_ctc[ob] ? mty_ctc[ob] = s;
+        s = mty_ct_score(e, -net, rng, trn, ld);
+        s > mty_cti[ob] ? mty_cti[ob] = s;
+        k += 1;
+      );
+      ob += 1;
+    );
+    mty_ct_at = mty_frames;
+
+    // the banner verdicts: best upright shape, or a mirror claim when
+    // the mirror beats every upright reading convincingly
+    bs = 0; si = -1;
+    ob = 0;
+    loop(MTY_NOBJ - 1,
+      mty_ctc[ob] > bs ? (bs = mty_ctc[ob]; si = ob;);
+      ob += 1;
+    );
+    mty_ct_ob = bs >= 0.60 ? si : -1;
+    mty_ct_sc = bs;
+    bs = 0; si = -1;
+    ob = 0;
+    loop(MTY_NOBJ - 1,
+      mty_cti[ob] > bs ? (bs = mty_cti[ob]; si = ob;);
+      ob += 1;
+    );
+    mty_ct_mir = (bs >= 0.70 && (mty_ct_ob < 0 || bs > mty_ct_sc + 0.15))
+                 ? si : -1;
+    mty_ct_mirsc = bs;
+  );
+  ph_n = 0;
+  ph_armed = -1;
+);
 
 // One tick per SAI frame: claim if unclaimed, heartbeat, publish,
 // then read the field and rule. Everything through gmem; nothing
@@ -2557,6 +2669,7 @@ mty_disc_ob = -1;
 mty_nov_run = 0;
 mty_i = 0;
 loop(MTY_NOBJ, mty_lastn[mty_i] = -1; mty_i += 1;);
+ph_armed = -1;
 // authority starts full on a fresh instance only -- @init re-runs on
 // transport and must not absolve anyone; @serialize restores saved
 // shyness after this
@@ -2783,6 +2896,14 @@ slider1 < 0.5 ? (
           // settle every standing bet BEFORE this note's walk runs,
           // so the flinch and the bonus shape the matching they earned
           mty_pred_check();
+          // and the glance-band takes its note: pitch and when, for
+          // the phrase-end contour
+          ph_n < PH_MAX ? (
+            ph_buf[ph_n * 2]     = p_m;
+            ph_buf[ph_n * 2 + 1] = mty_frames;
+            ph_n += 1;
+          );
+          slider15 >= 1 && slider15 < 1 + MTY_BG ? ph_armed = slider15 - 1;
         );
         p_z = mty_curz;
 
@@ -3433,6 +3554,18 @@ mty_best >= 0 && mty_bestE > 0.30 ? (
       gfx_drawstr("   home rule -- obj ");
       gfx_drawnumber(mty_best + 1, 0);
       gfx_drawstr(" led raw but is far from home");
+    ) :
+    // the glance breaks what the map couldn't: a recent phrase whose
+    // contour clearly favors one contender. Witness, not filter --
+    // this reorders a near-tie, it never overrides a clear raw win.
+    (mty_frames - mty_ct_at < 500
+     && abs(mty_ctc[mty_best] - mty_ctc[mty_sec]) > 0.25) ? (
+      gfx_r = 0.35; gfx_g = 0.95; gfx_b = 0.55;
+      gfx_drawstr("MONTY   HEARING  OBJECT ");
+      gfx_drawnumber((mty_ctc[mty_best] > mty_ctc[mty_sec]
+                      ? mty_best : mty_sec) + 1, 0);
+      gfx_r = 0.40; gfx_g = 0.85; gfx_b = 0.95;
+      gfx_drawstr("   contour rule -- the shape says so");
     ) : (
       gfx_r = 1.0; gfx_g = 0.72; gfx_b = 0.30;
       gfx_drawstr("MONTY   TORN between ");
@@ -3521,6 +3654,26 @@ mty_disc_ob >= 0 ? (
   gfx_r = 0.80; gfx_g = 0.55; gfx_b = 0.95;
   gfx_drawstr("    DISCOVERING -> slot ");
   gfx_drawnumber(mty_disc_ob + 1, 0);
+);
+
+// the glance-band's report: the last phrase's shape, upright or in
+// the mirror -- the pose readout that came back through the eyeball
+mty_ct_at > 0 && mty_frames - mty_ct_at < 300 ? (
+  mty_ct_mir >= 0 ? (
+    gfx_r = 0.80; gfx_g = 0.55; gfx_b = 0.95;
+    gfx_drawstr("    CONTOUR: MIRROR of obj ");
+    gfx_drawnumber(mty_ct_mir + 1, 0);
+    gfx_drawstr(" (");
+    gfx_drawnumber(mty_ct_mirsc * 100, 0);
+    gfx_drawstr("%)");
+  ) : mty_ct_ob >= 0 ? (
+    gfx_r = 0.40; gfx_g = 0.85; gfx_b = 0.95;
+    gfx_drawstr("    CONTOUR: shape of obj ");
+    gfx_drawnumber(mty_ct_ob + 1, 0);
+    gfx_drawstr(" (");
+    gfx_drawnumber(mty_ct_sc * 100, 0);
+    gfx_drawstr("%)");
+  );
 );
 
 // the federation's ruling, only when there is a federation to rule
@@ -3747,15 +3900,20 @@ last_cap = mouse_cap;
 // a uniform (1 - w) path handicap until retaught, so either reteach
 // or hold the weight at 0 for old brains.
 // v7 added home authority -- shyness is learned, so it saves.
-mser_v = 7;
+// v8 added the contour exemplars -- the glance is learned too.
+mser_v = 8;
 file_var(0, mser_v);
-mser_v >= 3 && mser_v <= 7 ? (
+mser_v >= 3 && mser_v <= 8 ? (
   file_mem(0, mty_n, MTY_NOBJ);
   file_mem(0, mty_nodes, MTY_NOBJ * MTY_NMAX * MTY_STRIDE);
   mser_v >= 4 ? file_mem(0, mty_occ, MTY_NOBJ * 3);
   mser_v >= 5 ? file_mem(0, mty_disc, MTY_NOBJ);
   mser_v >= 6 ? file_mem(0, mty_edge, MTY_NOBJ * MTY_NMAX * MTY_NMAX);
   mser_v >= 7 ? file_mem(0, mty_auth, MTY_NOBJ);
+  mser_v >= 8 ? (
+    file_mem(0, mty_cexn, MTY_NOBJ);
+    file_mem(0, mty_cex, MTY_NOBJ * CEX_MAX * CEX_STR);
+  );
 ) : (mser_v == 1 || mser_v == 2) ? (
   mser_no = mser_v == 1 ? 8 : MTY_NOBJ;
   file_mem(0, mty_n, mser_no);
