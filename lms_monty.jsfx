@@ -2091,6 +2091,24 @@ function mty_start_match() local(gap) (
   mw_nm = 1;
   mw_i2 = 0;
   loop(MTY_NOBJ - 1, mty_home(mw_i2) ? mw_nm = 0; mw_i2 += 1;);
+  // ANTICIPATION (Bryan: "flail between, then look forward to the
+  // part it knows"): if a learned span's entrance lies within the
+  // next two bars, that object pre-warms NOW -- the map read in the
+  // direction of travel. You know the chorus is coming even while
+  // lost in the verse.
+  mw_ant = -1; mw_antd = 1000000;
+  (play_state & 1) ? (
+    mw_i2 = 0;
+    loop(MTY_NOBJ - 1,
+      mty_occ[mw_i2 * 3] > 0 ? (
+        mw_d = mty_occ[mw_i2 * 3 + 1] - beat_position;
+        mw_d > 0 && mw_d < 2 * max(ts_num, 1) && mw_d < mw_antd ? (
+          mw_antd = mw_d; mw_ant = mw_i2;
+        );
+      );
+      mw_i2 += 1;
+    );
+  );
   mw_ob = 0; mw_ni = 0; mw_active = 1;
 );
 
@@ -2229,8 +2247,10 @@ function mty_match_step(kmax) local(k, n, i, nb, fs, pred, tx, ty, tz,
         // starts warm for the recently-heard -- and cools to honest
         // within a couple of notes unless the path confirms it.
         // "The assumed next, until wrong."
-        ev = fs * (mw_nm && ob == mty_rec1 ? 1.4
-                   : mw_nm && ob == mty_rec2 ? 1.2 : 1);
+        ev = fs * max(
+               mw_nm && ob == mty_rec1 ? 1.4
+                 : mw_nm && ob == mty_rec2 ? 1.2 : 1,
+               ob == mw_ant ? 1.3 : 1);
       ) : (
         // hypothesis: the sound is at node i now, so one displacement
         // ago it was at loc(i) - d -- the best old evidence within R
@@ -3809,6 +3829,14 @@ mty_ct_at > 0 && mty_frames - mty_ct_at < 300 ? (
     gfx_drawnumber(mty_ct_sc * 100, 0);
     gfx_drawstr("%)");
   );
+);
+
+// looking forward to the part it knows
+mw_ant >= 0 && mty_best != mw_ant ? (
+  gfx_r = 0.50; gfx_g = 0.70; gfx_b = 0.85;
+  gfx_drawstr("    ANTICIPATING obj ");
+  gfx_drawnumber(mw_ant + 1, 0);
+  gfx_drawstr(" -- its bars are near");
 );
 
 // the federation's ruling, only when there is a federation to rule
