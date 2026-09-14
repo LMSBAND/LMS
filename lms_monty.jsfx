@@ -1864,11 +1864,12 @@ function mty_dir_rebuild_ob(ob) local(i, j, w) (
 // Returns the node index the percept landed on (merge, append, or
 // eviction-replace), so the caller can chain order memory off it.
 function mty_learn(ob) local(nb, i, n, dx, dy, dz, best, bi, d2, h, k,
-                             gbest, gbi, zw, li) (
+                             gbest, gbi, zw, li, gpmin) (
   n = mty_n[ob];
   zw = slider23 * MTY_ZS;
   best = MTY_DEDUP * MTY_DEDUP; bi = -1;
   gbest = 1000000; gbi = 0;      // global nearest, for the BG eviction
+  gpmin = 1000;                  // nearest pitch, for range discipline
   i = 0;
   loop(n,
     nb = mty_nodes + (ob * MTY_NMAX + i) * MTY_STRIDE;
@@ -1879,6 +1880,8 @@ function mty_learn(ob) local(nb, i, n, dx, dy, dz, best, bi, d2, h, k,
     d2 = dx * dx + dy * dy + dz * dz;
     d2 < best ? (best = d2; bi = i;);
     d2 < gbest ? (gbest = d2; gbi = i;);
+    dx = abs(nb[0] - p_m);
+    dx < gpmin ? gpmin = dx;
     i += 1;
   );
   bi >= 0 ? (
@@ -1897,6 +1900,14 @@ function mty_learn(ob) local(nb, i, n, dx, dy, dz, best, bi, d2, h, k,
     );
     nb[7] = h + 1;
     li = bi;
+  ) : (ob != MTY_BG && n > 0 && gpmin > 10 && mty_jump > 10) ? (
+    // RANGE DISCIPLINE (Bryan, from the graphs: nodes strewn from C1
+    // to C7 around a C3-C4 guitar -- "that's noise"): a new node must
+    // arrive within 10 semitones of the graph's nearest node OR of
+    // the previous proven note. Real leaps come as connected steps;
+    // octave-error blips come from nowhere -- and now go nowhere:
+    // refused percepts return -1, so they don't chain edges either.
+    li = -1;
   ) : (
     n < MTY_NMAX ? (
       i = n;
@@ -3203,6 +3214,11 @@ slider1 < 0.5 ? (
             : MTY_ZNONE;
           mty_last_onf = mty_frames - 3;
           mty_notec += 1;          // the machine's own clock: notes
+          // the interval from the previous proven note, for range
+          // discipline in learning (a real leap connects; a blip
+          // arrives from nowhere)
+          mty_jump = mty_lastm > -900 ? abs(p_m - mty_lastm) : 0;
+          mty_lastm = p_m;
           // settle every standing bet BEFORE this note's walk runs,
           // so the flinch and the bonus shape the matching they earned
           mty_pred_check();
