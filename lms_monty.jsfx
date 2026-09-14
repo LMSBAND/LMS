@@ -2162,13 +2162,17 @@ function mty_verdict() local(ob, e) (
 
   // THE LOCK (Bryan: "the last working pattern... it should be hard
   // to knock it off the path"): whichever object holds a verdict IS
-  // the working hypothesis, and stays so for ~8 s after losing it --
-  // through rests, through unclaimed ground, through a stumble.
+  // the working hypothesis, and keeps that status for SIXTEEN PROVEN
+  // NOTES after losing it -- the machine's own clock, not seconds
+  // (Bryan, immediately: "you can't use seconds" -- a wall-clock
+  // grace expires a ballad mid-rest and coddles a fast run; sixteen
+  // notes is two phrases in any tempo, by construction). Rests cost
+  // nothing: no notes, no aging.
   mty_best >= 0 && !mty_bgwin && mty_bestE > 0.30 ? (
     mty_lock = mty_best;
-    mty_lockf = mty_frames;
+    mty_lockn = mty_notec;
   ) : (
-    mty_lock >= 0 && mty_frames - mty_lockf > 700 ? mty_lock = -1;
+    mty_lock >= 0 && mty_notec - mty_lockn > 16 ? mty_lock = -1;
   );
 
   // CHANGE OF MIND (Bryan's rule 3), made CUMULATIVE (Bryan,
@@ -3069,6 +3073,7 @@ slider1 < 0.5 ? (
               / log(2)
             : MTY_ZNONE;
           mty_last_onf = mty_frames - 3;
+          mty_notec += 1;          // the machine's own clock: notes
           // settle every standing bet BEFORE this note's walk runs,
           // so the flinch and the bonus shape the matching they earned
           mty_pred_check();
