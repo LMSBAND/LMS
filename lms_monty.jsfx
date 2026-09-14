@@ -4727,6 +4727,20 @@ mty_best >= 0 && mty_bestE > 0.30 ? (
       gfx_r = 0.50; gfx_g = 0.54; gfx_b = 0.58;
       gfx_drawstr("   recency -- the last thing heard holds");
     ) :
+    // SPACE BREAKS THE TIE (Bryan: "tie should go to the correct
+    // current stereo image"). When shape and color can't separate two
+    // contenders, the one whose learned pan matches what is playing
+    // RIGHT NOW wins -- the mixer encoded that separation on purpose,
+    // so it is the least ambiguous vote in the room. Highest-priority
+    // tie-break after home, because space is the champion separator.
+    (abs(mty_Esp[mty_best] - mty_Esp[mty_sec]) > 0.2) ? (
+      gfx_r = 0.35; gfx_g = 0.95; gfx_b = 0.55;
+      gfx_drawstr("MONTY   HEARING  OBJECT ");
+      gfx_drawnumber((mty_Esp[mty_best] > mty_Esp[mty_sec]
+                      ? mty_best : mty_sec) + 1, 0);
+      gfx_r = 0.60; gfx_g = 0.85; gfx_b = 0.45;
+      gfx_drawstr("   stereo image -- it's where it should be");
+    ) :
     // the glance breaks what the map couldn't: a recent phrase whose
     // contour clearly favors one contender. Witness, not filter --
     // this reorders a near-tie, it never overrides a clear raw win.
