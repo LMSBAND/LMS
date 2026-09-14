@@ -2017,16 +2017,29 @@ function mty_learn2(ob) local(li) (
 // pitch (a flat number of cents everywhere), a third of an octave of
 // place, 0.45 of a log10 timbre ratio, salience weak. All scale with
 // the TOLERANCE knob.
-function mty_fs(nb) local(ts, wp, d, kp, kpl, kt, ks, k, tol) (
+function mty_fs(nb) local(ts, wp, d, kp, kpl, kt, ks, k, tol, mag, pm2) (
   // mty_tolx is the incumbent's wiggle room: the walker sets it above
   // 1 for the locked object in unclaimed ground and resets it after.
   // A degree of freedom granted at MATCH time and never learned in.
   ts = slider13 * max(mty_tolx, 1);
   wp = slider12;
 
+  // THE PERCEPTUAL MAGNET (Bryan, one more ride): a worn groove does
+  // not merely TOLERATE a near-miss, it PULLS the percept onto
+  // itself and stops hearing the difference -- Kuhl's perceptual
+  // magnet, categorical perception. Groove depth is hits; a deep
+  // node warps the pitch it sees toward its own center BEFORE
+  // scoring, so a note technically wrong but perceptually identical
+  // snaps in. Shallow nodes (still learning) do not pull -- they
+  // stay honest. The strength saturates: mag -> 0.6 as hits climb,
+  // so the magnet closes most of the gap but never all of it (a
+  // half-semitone error still costs a little, as it should).
+  mag = 0.6 * (nb[7] / (nb[7] + 8)) * min(slider13, 1.5);
+  pm2 = p_m + (nb[0] - p_m) * mag;         // the snap
+
   // tolerance = the base plus this node's own learned wiggle,
   // capped at one extra semitone -- forgiveness earned per spot
-  d = abs(p_m - nb[0]);
+  d = abs(pm2 - nb[0]);
   tol = 0.7 * ts + min(mty_varr[(nb - mty_nodes) / MTY_STRIDE] * 1.5, 1);
   kp = d >= tol ? 0 : 1 - (d / tol) * (d / tol);
 
