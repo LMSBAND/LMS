@@ -300,7 +300,7 @@ slider24:1<0,1,1{Off,On}>Auto-discover new objects
 // Bryan's framing, kept: episodic Monty is a Turing machine that
 // halts on accept. This is the non-universal inversion of it -- it
 // accepts precisely by never halting.
-slider25:0.5<0,1,0.05>Order weight (0 = unordered cloud, 1 = strict sequence)
+slider25:1<0,1,0.05>Order weight (0 = unordered cloud, 1 = strict sequence)
 
 // Audio passes through untouched. This is a MONITOR: the cochlea and the
 // image are a tap off the signal, and the thing you hear is the thing you
