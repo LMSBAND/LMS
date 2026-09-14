@@ -311,6 +311,15 @@ slider25:0<0,1,0.05>Order weight (0 = unordered cloud, 1 = strict sequence)
 // everything.
 slider26:0<0,9,1>Attend to slot (0 = off; listen FOR that object)
 
+// THE CONTRAST: slot C := (with-sax) A minus (without-sax) B, the
+// horn by subtraction. Set A and B, then flip MAKE DIFF to 1 -- it
+// fires once into the lowest empty slot and you flip it back. Attend
+// to that slot to find the sax; attend to it on the without-take and
+// it must stay dark (the hallucination trap).
+slider27:0<0,9,1>Contrast A (with the instrument)
+slider28:0<0,9,1>Contrast B (without it)
+slider29:0<0,1,1{idle,GO}>Make diff (A minus B -> empty slot)
+
 // Audio passes through untouched. This is a MONITOR: the cochlea and the
 // image are a tap off the signal, and the thing you hear is the thing you
 // fed it, so the picture and your ears are looking at the same object.
@@ -2621,6 +2630,52 @@ function mty_remove(ob, r) local(n, k, b, nb1, nb2) (
   mty_n[ob] = n;
 );
 
+// ---- THE CONTRAST OBJECT: subtraction as an instrument finder ----
+// (Bryan + the other Fable's sax-mute probe, made a learned thing.)
+// Slot c becomes A minus B: every node of A (with-sax mix) that has
+// no near match in B (without-sax mix) BY LOCATION, or a match whose
+// TIMBRE has diverged, is by construction the horn -- its own
+// register once triggers are up, or the color it paints on shared
+// bass nodes. The most honest object in the brain: derived by
+// subtraction from two things the ear actually heard. Attend to it
+// to find the sax; attend to it on the without-take and it must stay
+// dark -- the hallucination trap is the same graph run backwards.
+function mty_contrast(a, b, c) local(i, j, ai, bb, dx, dy, d2, best,
+                                     tdif, k, cn, cb) (
+  mty_clear(c);
+  i = 0;
+  loop(mty_n[a],
+    ai = mty_nodes + (a * MTY_NMAX + i) * MTY_STRIDE;
+    best = 1000000;
+    j = 0;
+    loop(mty_n[b],
+      bb = mty_nodes + (b * MTY_NMAX + j) * MTY_STRIDE;
+      dx = ai[0] - bb[0]; dy = (ai[1] - bb[1]) * 12;
+      d2 = dx * dx + dy * dy;
+      d2 < best ? (best = d2; cb = j;);
+      j += 1;
+    );
+    // no B node within 1.5 semitones -> sax's own place; or a match
+    // whose timbre differs by more than 0.8 total -> the horn's color
+    tdif = 0;
+    mty_n[b] > 0 && best <= 2.25 ? (
+      bb = mty_nodes + (b * MTY_NMAX + cb) * MTY_STRIDE;
+      k = 0;
+      loop(4, tdif += abs(ai[3 + k] - bb[3 + k]); k += 1;);
+    );
+    (best > 2.25 || tdif > 0.8) && mty_n[c] < MTY_NMAX ? (
+      cn = mty_n[c];
+      memcpy(mty_nodes + (c * MTY_NMAX + cn) * MTY_STRIDE,
+             mty_nodes + (a * MTY_NMAX + i) * MTY_STRIDE, MTY_STRIDE);
+      mty_nodes[(c * MTY_NMAX + cn) * MTY_STRIDE + 7] = 3;   // real
+      mty_n[c] = cn + 1;
+    );
+    i += 1;
+  );
+  mty_taught[c] = 1;
+  mty_disc[c] = 0;
+);
+
 // Shake the tails: the confirmed core is the hits>=3 pitch range;
 // never-confirmed nodes (hits<=1) more than 6 semitones outside it
 // are removed outright. Safe any time a verdict was held -- the
@@ -3479,6 +3534,28 @@ slider1 < 0.5 ? (
         nap_k = 0;
       );
       mty_frames += 1;
+
+      // the contrast fire: edge-triggered, once, into the lowest
+      // empty slot -- built here at a frame boundary so the graph is
+      // not mid-walk when it is copied
+      slider29 >= 0.5 && !mty_diff_done ? (
+        mty_diff_done = 1;
+        mty_diff_a = floor(slider27 + 0.5) - 1;
+        mty_diff_b = floor(slider28 + 0.5) - 1;
+        (mty_diff_a >= 0 && mty_diff_a < MTY_BG && mty_n[mty_diff_a] > 0
+         && mty_diff_b >= 0 && mty_diff_b < MTY_BG && mty_n[mty_diff_b] > 0
+         && mty_diff_a != mty_diff_b) ? (
+          mty_diff_c = -1; mty_ci = 0;
+          loop(MTY_BG,
+            mty_n[mty_ci] == 0 && mty_diff_c < 0 ? mty_diff_c = mty_ci;
+            mty_ci += 1;
+          );
+          mty_diff_c >= 0 ? (
+            mty_contrast(mty_diff_a, mty_diff_b, mty_diff_c);
+            mty_diff_note = mty_frames;
+          );
+        );
+      ) : slider29 < 0.5 ? mty_diff_done = 0;
 
       // a loop wrap is a phrase boundary: the transport jumping
       // backward ends the take as surely as silence does
@@ -4456,6 +4533,20 @@ floor(slider26 + 0.5) >= 1 ? (
   gfx_drawstr("    ATTENDING obj ");
   gfx_drawnumber(floor(slider26 + 0.5), 0);
   gfx_drawstr(" -- listening for it in its band");
+);
+
+// a contrast object was just derived
+mty_diff_note > 0 && mty_frames - mty_diff_note < 400 ? (
+  gfx_r = 0.90; gfx_g = 0.70; gfx_b = 0.30;
+  gfx_drawstr("    DIFF: obj ");
+  gfx_drawnumber(mty_diff_a + 1, 0);
+  gfx_drawstr(" minus ");
+  gfx_drawnumber(mty_diff_b + 1, 0);
+  gfx_drawstr(" -> slot ");
+  gfx_drawnumber(mty_diff_c + 1, 0);
+  gfx_drawstr(" (");
+  gfx_drawnumber(mty_n[mty_diff_c], 0);
+  gfx_drawstr(" nodes)");
 );
 
 // the glance-band's report: the last phrase's shape, upright or in
