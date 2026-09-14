@@ -1920,6 +1920,16 @@ function mty_learn(ob) local(nb, i, n, dx, dy, dz, best, bi, d2, h, k,
   bi >= 0 ? (
     nb = mty_nodes + (ob * MTY_NMAX + bi) * MTY_STRIDE;
     h = nb[7];
+    // LEARN THE SPREAD, NOT JUST THE MEAN (Bryan: "ain't no one
+    // learning from one example... get both in on one train and the
+    // graph is beautiful"). A revisit during training records how
+    // far it landed from the node -- so playing a phrase two ways
+    // under LEARN pulls the node to the mean AND widens its groove
+    // to the spread you actually played, then and there. Variance
+    // was recognition-only before, which is why one-take graphs had
+    // no give: they had never been shown any.
+    mty_varr[ob * MTY_NMAX + bi] =
+      mty_varr[ob * MTY_NMAX + bi] * 0.8 + abs(p_m - nb[0]) * 0.2;
     nb[0] = (nb[0] * h + p_m) / (h + 1);
     nb[1] = (nb[1] * h + p_place) / (h + 1);
     nb[2] = (nb[2] * h + p_sal) / (h + 1);
