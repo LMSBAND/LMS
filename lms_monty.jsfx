@@ -1925,7 +1925,10 @@ function mty_learn2(ob) local(li) (
 // place, 0.45 of a log10 timbre ratio, salience weak. All scale with
 // the TOLERANCE knob.
 function mty_fs(nb) local(ts, wp, d, kp, kpl, kt, ks, k, tol) (
-  ts = slider13;
+  // mty_tolx is the incumbent's wiggle room: the walker sets it above
+  // 1 for the locked object in unclaimed ground and resets it after.
+  // A degree of freedom granted at MATCH time and never learned in.
+  ts = slider13 * max(mty_tolx, 1);
   wp = slider12;
 
   d = abs(p_m - nb[0]); tol = 0.7 * ts;
@@ -1953,6 +1956,7 @@ function mty_fs(nb) local(ts, wp, d, kp, kpl, kt, ks, k, tol) (
 // learning gate reads this so an armed object slot does not swallow
 // the hum between its notes.
 function mty_bg_fs() local(i, best, v) (
+  mty_tolx = 1;   // never inherit the incumbent's slack
   best = 0;
   i = 0;
   loop(mty_n[MTY_BG],
@@ -1970,6 +1974,7 @@ function mty_bg_fs() local(i, best, v) (
 // BG spanning the whole musical register. Explaining-away, pointed
 // back at the room. Early-exits once anything claims it.
 function mty_obj_fs() local(ob, i, best, v) (
+  mty_tolx = 1;   // never inherit the incumbent's slack
   best = 0;
   ob = 0;
   loop(MTY_NOBJ - 1,
@@ -2031,6 +2036,7 @@ function mty_probe_pick(a, b) local(i, j, na, nb2, ai, bj, dm, dp, d2,
 // by itself. The other one literally copies its graph to the location
 // by knowing what happens next in it.
 function mty_pred_check() local(ob, pos, j, nb, hasedge, hitj, d) (
+  mty_tolx = 1;   // never inherit the incumbent's slack
   ob = 0;
   loop(MTY_NOBJ - 1,
     mty_n[ob] > 0 && mty_E[ob] * (1 - slider11) > 0.20 ? (
@@ -2050,13 +2056,20 @@ function mty_pred_check() local(ob, pos, j, nb, hasedge, hitj, d) (
         hasedge ? (
           hitj >= 0 ? (
             mty_ev[ob * MTY_NMAX + hitj] += 0.5;
+            mty_pvs[ob] = 0;
             !mty_home(ob) && (play_state & 1) && mty_occ[ob * 3] > 0 ?
               mty_cmc[ob] += 60;
           ) : (
-            j = 0;
-            loop(mty_n[ob],
-              mty_ev[ob * MTY_NMAX + j] *= 0.65;
-              j += 1;
+            // death takes two here as well: one tracker blip cannot
+            // execute an object mid-verdict
+            mty_pvs[ob] += 1;
+            mty_pvs[ob] >= 2 ? (
+              mty_pvs[ob] = 0;
+              j = 0;
+              loop(mty_n[ob],
+                mty_ev[ob * MTY_NMAX + j] *= 0.65;
+                j += 1;
+              );
             );
           );
         );
@@ -2146,6 +2159,17 @@ function mty_verdict() local(ob, e) (
       mty_rec1 = mty_best;
     );
   ) : (mty_recrun = 0; mty_reccand = -1;);
+
+  // THE LOCK (Bryan: "the last working pattern... it should be hard
+  // to knock it off the path"): whichever object holds a verdict IS
+  // the working hypothesis, and stays so for ~8 s after losing it --
+  // through rests, through unclaimed ground, through a stumble.
+  mty_best >= 0 && !mty_bgwin && mty_bestE > 0.30 ? (
+    mty_lock = mty_best;
+    mty_lockf = mty_frames;
+  ) : (
+    mty_lock >= 0 && mty_frames - mty_lockf > 700 ? mty_lock = -1;
+  );
 
   // CHANGE OF MIND (Bryan's rule 3), made CUMULATIVE (Bryan,
   // 2026-09-13, second pass): the first version demanded one unbroken
@@ -2241,6 +2265,11 @@ function mty_match_step(kmax) local(k, n, i, nb, fs, pred, tx, ty, tz,
       n = mty_n[ob];
       i = mw_ni;
       nb = mty_nodes + (ob * MTY_NMAX + i) * MTY_STRIDE;
+      // the incumbent's slippiness: in unclaimed ground the locked
+      // object matches with 1.35x tolerance and a doubled radius --
+      // hard to knock off the path, and the slack lives only in the
+      // matcher, never in the graph
+      mty_tolx = (mw_nm && ob == mty_lock) ? 1.35 : 1;
       fs = mty_fs(nb);
       mw_seed ? (
         // recalled hard: in unclaimed territory a fresh hypothesis
@@ -2267,7 +2296,8 @@ function mty_match_step(kmax) local(k, n, i, nb, fs, pred, tx, ty, tz,
             dx = -jb[0] * MTY_XPS - tx;
             dy = jb[1] * MTY_YPO - ty;
             dz = (tzok && jb[8] != MTY_ZNONE) ? (jb[8] - tz) * zw : 0;
-            dx * dx + dy * dy + dz * dz < r2 ? (
+            dx * dx + dy * dy + dz * dz
+              < r2 * (mty_tolx > 1 ? 2 : 1) ? (
               // the order gain: geometry says this predecessor is
               // POSSIBLE; the edge says the teaching actually walked
               // j -> i in this direction. Staying on a node is always
@@ -2619,6 +2649,7 @@ mty_ctfl = mty_ctal + MTY_NOBJ * CEX_MAX;  // [ob] toasted this phrase
 // The parent's graph is never touched and never told. The brain
 // export becomes a family tree instead of a roster.
 mty_kin = mty_ctfl + MTY_NOBJ;        // [ob]
+mty_pvs = mty_kin + MTY_NOBJ;         // [ob] note-bet strike counter
 
 
 // One tick per SAI frame: claim if unclaimed, heartbeat, publish,
@@ -3165,7 +3196,16 @@ slider1 < 0.5 ? (
                  && mty_sec >= 0 && mty_secE > 0.75 * mty_bestE
                  && mty_home(mty_best) == mty_home(mty_sec);
       mty_tnow ? mty_torn_run += 1 : mty_torn_run = 0;
-      att_frames <= 0 && att_cool <= 0
+      // THE AUTO-PROBE IS RETIRED (field: "three clicks, it turns
+      // green, it's gone"). Its trigger required bestE > 0.30 -- the
+      // exact green threshold -- so the moment an object earned a
+      // verdict near a rival, the probe narrowed the tracker to +-3
+      // semitones and DEAFENED the ear to the actual melody for a
+      // second: chain broken, leak wins, evidence executed at the
+      // finish line. With one percept per frame, attending is
+      // blindness outside the band; the mechanism keeps its plumbing
+      // for a future second tracker stream, but nothing fires it.
+      0 && att_frames <= 0 && att_cool <= 0
         && mty_torn_run >= floor(0.5 * srate / sai_hop) ? (
         att_pm = mty_probe_pick(mty_best, mty_sec);
         att_pm >= 0 ? (
