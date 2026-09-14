@@ -415,11 +415,16 @@ MTY_NMAX   = 96;             // nodes per graph; a riff is dozens, not
                              // thousands -- audio_sm graphs ran this size
 MTY_STRIDE = 9;              // m, place_oct, salience, t2..t5, hits,
                              // z (log2 IOI seconds; -100 = timeless)
-MTY_ZS     = 0.04;           // meters per octave of inter-onset time at
-                             // time weight 1: R = 8 mm then spans
-                             // +-0.2 octaves of interval, ~20% timing
-                             // slack -- a human's jitter, kept; a
-                             // different rhythm, rejected
+MTY_ZS     = 0.012;          // meters per octave of PULSE-RELATIVE
+                             // inter-onset time at time weight 1.
+                             // Sized to the 8 mm radius: a factor-2
+                             // rhythm change (1 octave) reads ~1.5
+                             // radii (separable), a 20% timing wobble
+                             // (0.26 octave) reads ~0.4 radius (well
+                             // inside). At 0.04 the wobble alone blew
+                             // the radius -- honest playing broke the
+                             // path. Pulse-normalized z + this scale
+                             // is what makes time weight 1 safe.
 MTY_ZNONE  = -100;           // the timeless sentinel
 
 // Locations in the Python's own printed meters: 0.1 m per octave of lag
@@ -2826,6 +2831,7 @@ function mty_silence(rate) local(i) (
     mty_lastm = -999;   // the next note's jump is unmeasurable
     mty_contour_close();
     mty_last_onf = -1;
+    mty_pulse = 0;              // a new take re-finds its own pulse
     mty_disc_ob = -1;
     mty_nov_run = 0;
     // and the order chains: a note after real silence has no
@@ -3435,10 +3441,21 @@ slider1 < 0.5 ? (
         // than the 1-second path gap are rhythm and count inside the
         // interval; longer silence orphans the next onset (timeless).
         sai_hold == 3 ? (
-          mty_curz = mty_last_onf >= 0
-            ? log((mty_frames - 3 - mty_last_onf) * sai_hop / srate)
-              / log(2)
-            : MTY_ZNONE;
+          // z = log2 of the interval RELATIVE TO THE RUNNING PULSE,
+          // not absolute seconds (Bryan's repeat dropping green at
+          // time weight 1: absolute z shifts with every tempo and
+          // timing wobble, so a slightly different repeat missed on
+          // its early notes and recovered only when the local rhythm
+          // re-aligned). Normalized, a 2x tempo scales the pulse too
+          // and the ratio is unchanged -- rhythm SHAPE survives,
+          // tempo and drift cancel. Pulse is an EMA of recent IOIs.
+          mty_last_onf >= 0 ? (
+            mty_ioi = (mty_frames - 3 - mty_last_onf) * sai_hop / srate;
+            mty_curz = mty_pulse > 0
+              ? log(mty_ioi / mty_pulse) / log(2) : 0;
+            mty_pulse = mty_pulse > 0
+              ? mty_pulse * 0.7 + mty_ioi * 0.3 : mty_ioi;
+          ) : mty_curz = MTY_ZNONE;
           mty_last_onf = mty_frames - 3;
           mty_notec += 1;          // the machine's own clock: notes
           // the interval from the previous proven note, for range
