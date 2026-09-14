@@ -1685,7 +1685,7 @@ function mty_reset_ev() (
   memset(mty_E, 0, MTY_NOBJ);
 );
 
-function mty_clear(ob) (
+function mty_clear(ob) local(i) (
   mty_n[ob] = 0;
   memset(mty_nodes + ob * MTY_NMAX * MTY_STRIDE, 0, MTY_NMAX * MTY_STRIDE);
   memset(mty_ev + ob * MTY_NMAX, 0, MTY_NMAX);
@@ -1698,6 +1698,8 @@ function mty_clear(ob) (
   mty_cexn[ob] = 0;
   memset(mty_cex + ob * CEX_MAX * CEX_STR, 0, CEX_MAX * CEX_STR);
   mty_kin[ob] = 0;
+  i = 0;
+  loop(MTY_BARS, mty_bar[i * MTY_NOBJ + ob] = 0; i += 1;);
 );
 
 // Is this object on its own learned bars right now (one bar of slack
@@ -1705,10 +1707,30 @@ function mty_clear(ob) (
 // into the evidence -- mty_E stays raw sensory forever, and place
 // votes only at the verdict, visibly. The fair version of
 // deterministic: the prior can break a tie it can never win a race.
+// the bar's owner: the argmax object with at least ~a third of a
+// second of accumulated confident hearing; -1 = unowned
+function mty_barown(b) local(k, v, bm, bo) (
+  b >= 0 && b < MTY_BARS ? (
+    bm = 0; bo = -1;
+    k = 0;
+    loop(MTY_NOBJ,
+      v = mty_bar[b * MTY_NOBJ + k];
+      v > bm ? (bm = v; bo = k;);
+      k += 1;
+    );
+    bm >= 30 ? bo : -1;
+  ) : -1;
+);
+
 function mty_home(ob) (
-  ob >= 0 && ob != MTY_BG && (play_state & 1) && mty_occ[ob * 3] > 0
-  && beat_position >= mty_occ[ob * 3 + 1] - max(ts_num, 1)
-  && beat_position <= mty_occ[ob * 3 + 2] + max(ts_num, 1);
+  ob >= 0 && ob != MTY_BG && (play_state & 1) ? (
+    (mty_occ[ob * 3] > 0
+     && beat_position >= mty_occ[ob * 3 + 1] - max(ts_num, 1)
+     && beat_position <= mty_occ[ob * 3 + 2] + max(ts_num, 1))
+    // ...or the bar map says so: territory earned by being heard
+    // here, on any pass, ever
+    || mty_barown(floor(beat_position / max(ts_num, 1))) == ob;
+  ) : 0;
 );
 
 // While a slot is being taught with the transport rolling, remember
@@ -2056,6 +2078,11 @@ function mty_pred_check() local(ob, pos, j, nb, hasedge, hitj, d) (
         hasedge ? (
           hitj >= 0 ? (
             mty_ev[ob * MTY_NMAX + hitj] += 0.5;
+            // the mooch pays rent (Bryan): an imperfect pass cannot
+            // move the pattern, but its confirmed predictions
+            // thicken it -- hits guard against eviction and add
+            // inertia to future refinement
+            mty_nodes[(ob * MTY_NMAX + hitj) * MTY_STRIDE + 7] += 1;
             mty_pvs[ob] = 0;
             !mty_home(ob) && (play_state & 1) && mty_occ[ob * 3] > 0 ?
               mty_cmc[ob] += 60;
@@ -2109,6 +2136,15 @@ function mty_start_match() local(gap) (
   // next two bars, that object pre-warms NOW -- the map read in the
   // direction of travel. You know the chorus is coming even while
   // lost in the verse.
+  // the bar map's expectation: this bar's remembered owner, and --
+  // when this bar is unowned -- the previous bar's (continued
+  // patterns are assumed, not continued silence)
+  mw_bown = -1; mw_pown = -1;
+  (play_state & 1) ? (
+    mw_i2 = floor(beat_position / max(ts_num, 1));
+    mw_bown = mty_barown(mw_i2);
+    mw_bown < 0 ? mw_pown = mty_barown(mw_i2 - 1);
+  );
   mw_ant = -1; mw_antd = 1000000;
   (play_state & 1) ? (
     mw_i2 = 0;
@@ -2281,8 +2317,13 @@ function mty_match_step(kmax) local(k, n, i, nb, fs, pred, tx, ty, tz,
         // within a couple of notes unless the path confirms it.
         // "The assumed next, until wrong."
         ev = fs * max(
-               mw_nm && ob == mty_rec1 ? 1.4
-                 : mw_nm && ob == mty_rec2 ? 1.2 : 1,
+               max(
+                 // the bar remembers who lives here; an unowned bar
+                 // inherits its neighbor's tenant
+                 ob == mw_bown && ob != MTY_BG ? 1.45
+                   : mw_bown < 0 && ob == mw_pown && ob != MTY_BG ? 1.3 : 1,
+                 mw_nm && ob == mty_rec1 ? 1.4
+                   : mw_nm && ob == mty_rec2 ? 1.2 : 1),
                ob == mw_ant ? 1.3 : 1);
       ) : (
         // hypothesis: the sound is at node i now, so one displacement
@@ -2654,6 +2695,21 @@ mty_ctfl = mty_ctal + MTY_NOBJ * CEX_MAX;  // [ob] toasted this phrase
 // export becomes a family tree instead of a roster.
 mty_kin = mty_ctfl + MTY_NOBJ;        // [ob]
 mty_pvs = mty_kin + MTY_NOBJ;         // [ob] note-bet strike counter
+
+// ---- THE BAR MAP (Bryan: "a pattern is a thing in a place, not a
+// thing. Places are assumed to have things.") ----
+// Per bar of the arrangement, per object, accumulated frames of
+// confident hearing -- written during RECOGNITION, not teaching, so
+// territory is earned by being heard there, across every play and
+// stop, and persists with the brain. This is what the single
+// taught-span interval could never be: multi-place (objects can be
+// found in lots of places), accumulative (the same pattern in the
+// same bar strengthens every pass instead of starting from scratch),
+// and honest about rests (bars the room wins belong to the room --
+// assigned pattern or assigned noise, never assigned nothing).
+MTY_BARS = 1024;
+mty_bar = mty_pvs + MTY_NOBJ;         // [bar * NOBJ + ob]
+
 
 
 // One tick per SAI frame: claim if unclaimed, heartbeat, publish,
@@ -3198,6 +3254,19 @@ slider1 < 0.5 ? (
       mty_hist[(mty_hi % MTY_HISTN) * 4 + 2] = play_state & 1;
       mty_hist[(mty_hi % MTY_HISTN) * 4 + 3] = mty_best;
       mty_hi += 1;
+
+      // write the bar map: every confidently-heard frame assigns this
+      // bar to its pattern -- or to the room. Recognition writes
+      // territory; teaching only ever wrote the birthplace.
+      (play_state & 1) ? (
+        mty_bi = floor(beat_position / max(ts_num, 1));
+        mty_bi >= 0 && mty_bi < MTY_BARS ? (
+          mty_bgwin && mty_n[MTY_BG] > 0
+            ? mty_bar[mty_bi * MTY_NOBJ + MTY_BG] += 1
+          : mty_best >= 0 && mty_bestE > 0.30
+            ? mty_bar[mty_bi * MTY_NOBJ + mty_best] += 1;
+        );
+      );
 
       // ---- THE ATTENTION POLICY ----
       // A TORN that home rule is not deciding, standing half a
@@ -4126,9 +4195,10 @@ last_cap = mouse_cap;
 // v7 added home authority -- shyness is learned, so it saves.
 // v8 added the contour exemplars -- the glance is learned too.
 // v9 added kinship -- the family tree is a fact about the brain.
-mser_v = 9;
+// v10 added the bar map -- territory earned by being heard.
+mser_v = 10;
 file_var(0, mser_v);
-mser_v >= 3 && mser_v <= 9 ? (
+mser_v >= 3 && mser_v <= 10 ? (
   file_mem(0, mty_n, MTY_NOBJ);
   file_mem(0, mty_nodes, MTY_NOBJ * MTY_NMAX * MTY_STRIDE);
   mser_v >= 4 ? file_mem(0, mty_occ, MTY_NOBJ * 3);
@@ -4140,6 +4210,7 @@ mser_v >= 3 && mser_v <= 9 ? (
     file_mem(0, mty_cex, MTY_NOBJ * CEX_MAX * CEX_STR);
   );
   mser_v >= 9 ? file_mem(0, mty_kin, MTY_NOBJ);
+  mser_v >= 10 ? file_mem(0, mty_bar, MTY_BARS * MTY_NOBJ);
 ) : (mser_v == 1 || mser_v == 2) ? (
   mser_no = mser_v == 1 ? 8 : MTY_NOBJ;
   file_mem(0, mty_n, mser_no);
