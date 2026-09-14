@@ -2034,7 +2034,7 @@ function mty_fs(nb) local(ts, wp, d, kp, kpl, kt, ks, k, tol, mag, pm2) (
   // stay honest. The strength saturates: mag -> 0.6 as hits climb,
   // so the magnet closes most of the gap but never all of it (a
   // half-semitone error still costs a little, as it should).
-  mag = 0.6 * (nb[7] / (nb[7] + 8)) * min(slider13, 1.5);
+  mag = 0.7 * (nb[7] / (nb[7] + 6)) * min(slider13, 1.5);
   pm2 = p_m + (nb[0] - p_m) * mag;         // the snap
 
   // tolerance = the base plus this node's own learned wiggle,
@@ -2608,7 +2608,7 @@ function mty_prune(ob) local(i, cmin, cmax, nb) (
   );
 );
 
-function mty_grip(ob) local(i, li, prev, k, nb) (
+function mty_grip(ob) local(i, li, prev, k, nb, pren) (
   // absorb: the phrase's percepts through the normal learner, with
   // the road chained as edges
   prev = -1;
@@ -2624,7 +2624,16 @@ function mty_grip(ob) local(i, li, prev, k, nb) (
     p_z     = ph_buf[i * PH_STR + 8];
     p_x = -p_m * MTY_XPS; p_y = p_place * MTY_YPO;
     mty_jump = i > 0 ? abs(p_m - ph_buf[(i - 1) * PH_STR]) : 0;
+    pren = mty_n[ob];
     li = mty_learn(ob);
+    // A VARIANT'S OFF-POINT IS A REAL POINT (Bryan: "those should
+    // become real points"). A note the variant genuinely added
+    // (append, not merge) lands as hits=1 -- a crumb the very next
+    // prune could evict. Recognition already vouched for this take,
+    // so a gripped-in point starts real (hits 3), keeps its place,
+    // and immediately begins wearing its own groove.
+    li >= 0 && mty_n[ob] > pren ?
+      mty_nodes[(ob * MTY_NMAX + li) * MTY_STRIDE + 7] = 3;
     prev >= 0 && li >= 0 && li != prev ? (
       mty_edge[ob * MTY_NMAX * MTY_NMAX + prev * MTY_NMAX + li] += 1;
       mty_dir[ob * MTY_NMAX + prev] +=
@@ -3999,11 +4008,15 @@ ghas ? (
       gy = ggy + (ggp1 - gnb[1]) * ggh / (ggp1 - ggp0);
       gx >= ggx && gx < ggx + ggw && gy >= ggy && gy < ggy + ggh ? (
         gev = min(max(mty_ev[gob * MTY_NMAX + gi] * (1 - slider11), 0), 1);
+        // base radius by GROOVE DEPTH (hits), so a worn node is
+        // visibly fatter than a fresh one -- you watch it wear in;
+        // live evidence adds the glow on top
+        grad = 1.4 + min(sqrt(gnb[7]) * 0.5, 2.6) + 2.5 * gev;
         mty_col(gob, 0.30 + 0.70 * gev);
-        gfx_circle(gx, gy, 2 + 3.5 * gev, 1, 1);
+        gfx_circle(gx, gy, grad, 1, 1);
         gev > 0.5 ? (
           mty_col(gob, 0.18);
-          gfx_circle(gx, gy, 5 + 4 * gev, 1, 1);
+          gfx_circle(gx, gy, grad + 3 + 3 * gev, 1, 1);
         );
       );
       gi += 1;
