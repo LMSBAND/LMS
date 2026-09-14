@@ -302,6 +302,15 @@ slider24:1<0,1,1{Off,On}>Auto-discover new objects
 // accepts precisely by never halting.
 slider25:0<0,1,0.05>Order weight (0 = unordered cloud, 1 = strict sequence)
 
+// ATTEND TO SLOT (the sax hunt): point the ear at one object's
+// learned register and listen FOR it. In a mix the tracker grabs
+// the loudest ridge; narrow it to a target's pitch band and its
+// own model pulls it out of the texture -- how a human picks the
+// sax out, by attending, not by separating. Train on the isolated
+// stem, then attend to that slot in the full mix. 0 = off, hear
+// everything.
+slider26:0<0,9,1>Attend to slot (0 = off; listen FOR that object)
+
 // Audio passes through untouched. This is a MONITOR: the cochlea and the
 // image are a tap off the signal, and the thing you hear is the thing you
 // fed it, so the picture and your ears are looking at the same object.
@@ -1479,6 +1488,26 @@ function sai_track() local(lo, hi, i, best, bi, pk, ym, y0, yp, den, d, lag,
     hi = min(hi, att_lg_hi);
     hi <= lo + 2 ? (lo = max(2, floor(srate * 0.001));
                     hi = min(sai_w - 2, floor(srate * 0.025)););
+  );
+
+  // ATTEND TO A TARGET: narrow to the attended slot's learned pitch
+  // range (padded a half octave each side), so the tracker hunts the
+  // sax in its own band instead of grabbing whatever is loudest.
+  // Recomputed each frame from the object's own nodes -- top-down
+  // attention aimed by the target's model, which is the whole trick.
+  att_slot = floor(slider26 + 0.5);
+  att_slot >= 1 && att_slot <= MTY_BG && mty_n[att_slot - 1] > 2 ? (
+    att_mlo = 1000; att_mhi = -1000; att_i = 0;
+    loop(mty_n[att_slot - 1],
+      att_m = mty_nodes[((att_slot - 1) * MTY_NMAX + att_i) * MTY_STRIDE];
+      att_m < att_mlo ? att_mlo = att_m;
+      att_m > att_mhi ? att_mhi = att_m;
+      att_i += 1;
+    );
+    // pitch (semitones) -> lag (samples); higher pitch = shorter lag
+    att_a = max(2, floor(srate / (440 * pow(2, (att_mhi + 6 - 69) / 12))));
+    att_b = min(sai_w - 2, ceil(srate / (440 * pow(2, (att_mlo - 6 - 69) / 12))));
+    att_b > att_a + 4 ? (lo = max(lo, att_a); hi = min(hi, att_b););
   );
   best = -1; bi = -1; tot = 0; n = 0;
   i = lo;
@@ -4419,6 +4448,14 @@ mty_disc_ob >= 0 ? (
   gfx_r = 0.80; gfx_g = 0.55; gfx_b = 0.95;
   gfx_drawstr("    DISCOVERING -> slot ");
   gfx_drawnumber(mty_disc_ob + 1, 0);
+);
+
+// the ear is pointed: listening FOR one object in its band
+floor(slider26 + 0.5) >= 1 ? (
+  gfx_r = 0.40; gfx_g = 0.85; gfx_b = 0.95;
+  gfx_drawstr("    ATTENDING obj ");
+  gfx_drawnumber(floor(slider26 + 0.5), 0);
+  gfx_drawstr(" -- listening for it in its band");
 );
 
 // the glance-band's report: the last phrase's shape, upright or in
