@@ -2358,6 +2358,16 @@ function mty_match_step(kmax) local(k, n, i, nb, fs, pred, tx, ty, tz,
         );
         ev = slider11 * pred + fs;
       );
+      // RETENTION -- the annihilation fix (Bryan, after a night of
+      // "both shoot to 0"): the plain overwrite ev = pm*pred + fs
+      // meant ONE junk proven note (a squeak that holds pitch three
+      // frames, a subharmonic blip) computed ~0 for every node of
+      // every object and erased the whole evidence state in a single
+      // observation. Evidence is a belief, not a scratchpad: an
+      // unsupported node keeps 80% per note, a clean note restores
+      // fully through the max, and being wrong now has to be
+      // SUSTAINED to kill -- green survives for beats.
+      ev = max(ev, mty_evp[i] * 0.8);
       mty_ev[ob * MTY_NMAX + i] = ev;
       ev > mty_E[ob] ? (mty_E[ob] = ev; mty_Epos[ob] = i;);
       mw_ni += 1;
