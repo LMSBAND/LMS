@@ -2621,6 +2621,7 @@ function mty_silence(rate) local(i) (
     // the glance goes FIRST: the close needs to know which slot was
     // being discovered, so the kinship can be filed before the
     // discovery ends (idempotent -- the close consumes the buffer)
+    mty_lastm = -999;   // the next note's jump is unmeasurable
     mty_contour_close();
     mty_last_onf = -1;
     mty_disc_ob = -1;
@@ -2990,6 +2991,7 @@ loop(MTY_NOBJ, mty_lastn[mty_i] = -1; mty_i += 1;);
 ph_armed = -1;
 mty_rec1 = -1;
 mty_rec2 = -1;
+mty_lastm = -999;
 // authority starts full on a fresh instance only -- @init re-runs on
 // transport and must not absolve anyone; @serialize restores saved
 // shyness after this
@@ -3614,16 +3616,24 @@ ghas ? (
   // ceremony). Scan every stored node, pad, enforce a minimum window,
   // fall back to the full frame when nothing is learned yet.
   ggm0 = 999; ggm1 = -999; ggp0 = 999; ggp1 = -999;
-  gob = 0;
-  loop(MTY_NOBJ,
-    gi = 0;
-    loop(mty_n[gob],
-      gnb = mty_nodes + (gob * MTY_NMAX + gi) * MTY_STRIDE;
-      gnb[0] < ggm0 ? ggm0 = gnb[0]; gnb[0] > ggm1 ? ggm1 = gnb[0];
-      gnb[1] < ggp0 ? ggp0 = gnb[1]; gnb[1] > ggp1 ? ggp1 = gnb[1];
-      gi += 1;
+  // the window trusts CONFIRMED nodes (hits >= 2): surviving octave-
+  // error junk is hits-1 by nature and no longer frames the picture
+  gpass = 2;
+  while(
+    gob = 0;
+    loop(MTY_NOBJ,
+      gi = 0;
+      loop(mty_n[gob],
+        gnb = mty_nodes + (gob * MTY_NMAX + gi) * MTY_STRIDE;
+        gnb[7] >= gpass ? (
+          gnb[0] < ggm0 ? ggm0 = gnb[0]; gnb[0] > ggm1 ? ggm1 = gnb[0];
+          gnb[1] < ggp0 ? ggp0 = gnb[1]; gnb[1] > ggp1 ? ggp1 = gnb[1];
+        );
+        gi += 1;
+      );
+      gob += 1;
     );
-    gob += 1;
+    ggm0 > ggm1 && gpass > 1 ? (gpass = 1; 1) : 0;
   );
   ggm0 > ggm1 ? (
     ggm0 = LOG_LO; ggm1 = LOG_LO + LOG_N;
