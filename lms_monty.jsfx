@@ -1700,8 +1700,10 @@ function mty_clear(ob) local(i) (
   mty_kin[ob] = 0;
   i = 0;
   loop(MTY_BARS, mty_bar[i * MTY_NOBJ + ob] = 0; i += 1;  memset(mty_dir + ob * MTY_NMAX, 0, MTY_NMAX);
+  memset(mty_varr + ob * MTY_NMAX, 0, MTY_NMAX);
 );
   memset(mty_dir + ob * MTY_NMAX, 0, MTY_NMAX);
+  memset(mty_varr + ob * MTY_NMAX, 0, MTY_NMAX);
 );
 
 // Is this object on its own learned bars right now (one bar of slack
@@ -1945,6 +1947,7 @@ function mty_learn(ob) local(nb, i, n, dx, dy, dz, best, bi, d2, h, k,
       );
       mty_lastn[ob] == i ? mty_lastn[ob] = -1;
       mty_dir_rebuild_ob(ob);       // bearings derive from edges
+      mty_varr[ob * MTY_NMAX + i] = 0;
     );
     nb = mty_nodes + (ob * MTY_NMAX + i) * MTY_STRIDE;
     nb[0] = p_m; nb[1] = p_place; nb[2] = p_sal;
@@ -1990,7 +1993,10 @@ function mty_fs(nb) local(ts, wp, d, kp, kpl, kt, ks, k, tol) (
   ts = slider13 * max(mty_tolx, 1);
   wp = slider12;
 
-  d = abs(p_m - nb[0]); tol = 0.7 * ts;
+  // tolerance = the base plus this node's own learned wiggle,
+  // capped at one extra semitone -- forgiveness earned per spot
+  d = abs(p_m - nb[0]);
+  tol = 0.7 * ts + min(mty_varr[(nb - mty_nodes) / MTY_STRIDE] * 1.5, 1);
   kp = d >= tol ? 0 : 1 - (d / tol) * (d / tol);
 
   d = abs(p_place - nb[1]); tol = 0.35 * ts;
@@ -2120,6 +2126,11 @@ function mty_pred_check() local(ob, pos, j, nb, hasedge, hitj, d) (
             // thicken it -- hits guard against eviction and add
             // inertia to future refinement
             mty_nodes[(ob * MTY_NMAX + hitj) * MTY_STRIDE + 7] += 1;
+            // ...and teach it its wiggle: EMA of the landing spread
+            mty_varr[ob * MTY_NMAX + hitj] =
+              mty_varr[ob * MTY_NMAX + hitj] * 0.9
+              + abs(p_m - mty_nodes[(ob * MTY_NMAX + hitj)
+                                    * MTY_STRIDE]) * 0.1;
             mty_pvs[ob] = 0;
             !mty_home(ob) && (play_state & 1) && mty_occ[ob * 3] > 0 ?
               mty_cmc[ob] += 60;
@@ -2826,6 +2837,16 @@ mty_bar = mty_pvs + MTY_NOBJ;         // [bar * NOBJ + ob]
 mty_dir = mty_bar + MTY_BARS * MTY_NOBJ;   // [ob * NMAX + node]
 mty_antcool = mty_dir + MTY_NOBJ * MTY_NMAX;  // [ob] failed-prophecy
                                       // cooldown, in proven notes
+
+// ---- LEARNED VARIANCE (Bryan: "variance should be expected" --
+// the bat lesson: ten runs on one path, the eleventh finds a new
+// road, both count as wins) ----
+// Per node, an EMA of how far confirmed recognition landings fall
+// from the stored pitch. Landings never move the node (the mean is
+// the pattern, protected); they teach it its own expected wiggle,
+// and the feature tolerance widens AT THAT NODE to match the spread
+// actually seen. Tight notes stay strict; wiggly notes forgive.
+mty_varr = mty_antcool + MTY_NOBJ;    // [ob * NMAX + node], semitones
 
 
 
@@ -3767,21 +3788,24 @@ ghas ? (
     loop(mty_n[gao],
       gj = 0;
       loop(mty_n[gao],
-        mty_edge[gao * MTY_NMAX * MTY_NMAX + gi * MTY_NMAX + gj] > 0 ? (
+        gew = mty_edge[gao * MTY_NMAX * MTY_NMAX + gi * MTY_NMAX + gj];
+        gew > 0 ? (
           gnb = mty_nodes + (gao * MTY_NMAX + gi) * MTY_STRIDE;
           gx = ggx + (gnb[0] - ggm0) * ggw / (ggm1 - ggm0);
           gy = ggy + (ggp1 - gnb[1]) * ggh / (ggp1 - ggp0);
           gnb = mty_nodes + (gao * MTY_NMAX + gj) * MTY_STRIDE;
           gx2 = ggx + (gnb[0] - ggm0) * ggw / (ggm1 - ggm0);
           gy2 = ggy + (ggp1 - gnb[1]) * ggh / (ggp1 - ggp0);
+          // WIRES CEMENT (Bryan: watching the graph IS the brain's
+          // view -- a hundred-walk highway must not look like a
+          // one-walk accident). Alpha and bead grow with walks.
+          mty_col(gao, min(0.10 + 0.09 * sqrt(gew), 0.55));
           gfx_line(gx, gy, gx2, gy2, 1);
-          // the direction bead: edges are one-way, so show it --
-          // a brighter dot at three quarters of the way TOWARD the
-          // destination. The web reads as flow, not wire.
-          mty_col(gao, 0.45);
+          gew > 2 ? gfx_line(gx, gy + 1, gx2, gy2 + 1, 1);
+          mty_col(gao, min(0.35 + 0.12 * sqrt(gew), 0.95));
           gfx_circle(gx + (gx2 - gx) * 0.75,
-                     gy + (gy2 - gy) * 0.75, 1.6, 1, 1);
-          mty_col(gao, 0.13);
+                     gy + (gy2 - gy) * 0.75,
+                     min(1.2 + 0.35 * sqrt(gew), 3.2), 1, 1);
         );
         gj += 1;
       );
@@ -4365,9 +4389,10 @@ last_cap = mouse_cap;
 // v8 added the contour exemplars -- the glance is learned too.
 // v9 added kinship -- the family tree is a fact about the brain.
 // v10 added the bar map -- territory earned by being heard.
-mser_v = 10;
+// v11 added learned per-node variance -- the wiggle is knowledge.
+mser_v = 11;
 file_var(0, mser_v);
-mser_v >= 3 && mser_v <= 10 ? (
+mser_v >= 3 && mser_v <= 11 ? (
   file_mem(0, mty_n, MTY_NOBJ);
   file_mem(0, mty_nodes, MTY_NOBJ * MTY_NMAX * MTY_STRIDE);
   mser_v >= 4 ? file_mem(0, mty_occ, MTY_NOBJ * 3);
@@ -4380,6 +4405,7 @@ mser_v >= 3 && mser_v <= 10 ? (
   );
   mser_v >= 9 ? file_mem(0, mty_kin, MTY_NOBJ);
   mser_v >= 10 ? file_mem(0, mty_bar, MTY_BARS * MTY_NOBJ);
+  mser_v >= 11 ? file_mem(0, mty_varr, MTY_NOBJ * MTY_NMAX);
   // bearings are derived from edges: rebuild after a read (file_avail
   // is non-negative when reading)
   file_avail(0) >= 0 ? (
