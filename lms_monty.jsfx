@@ -2085,6 +2085,12 @@ function mty_start_match() local(gap) (
   mw_dzok = p_z != MTY_ZNONE && lp_z != MTY_ZNONE;
   mw_dz = mw_dzok ? p_z - lp_z : 0;
   lp_x = p_x; lp_y = p_y; lp_z = p_z; lp_valid = 1; mty_gapf = 0;
+  // no-man's-land: nobody's occurrence span covers this beat (or the
+  // transport is stopped, where place means nothing). Here, and only
+  // here, the recency stack gets its say at the seed.
+  mw_nm = 1;
+  mw_i2 = 0;
+  loop(MTY_NOBJ - 1, mty_home(mw_i2) ? mw_nm = 0; mw_i2 += 1;);
   mw_ob = 0; mw_ni = 0; mw_active = 1;
 );
 
@@ -2108,6 +2114,20 @@ function mty_verdict() local(ob, e) (
   // room is not dissent, so it can never cause TORN either.
   mty_bgE = mty_n[MTY_BG] > 0 ? mty_E[MTY_BG] * (1 - slider11) : 0;
   mty_bgwin = mty_bgE > 0.30 && mty_bgE >= 0.85 * mty_bestE;
+
+  // THE RECENCY STACK (Bryan: "the most recent found object should
+  // be the assumed next until wrong... it's hard to see and hear
+  // something new"). Half a second of confident hearing promotes an
+  // object to most-recent; the previous holder slides to second.
+  // Session-transient on purpose -- priming is a mood, not a fact.
+  mty_best >= 0 && !mty_bgwin && mty_bestE > 0.35 ? (
+    mty_best == mty_reccand ? mty_recrun += 1
+                            : (mty_reccand = mty_best; mty_recrun = 1);
+    mty_recrun == 40 && mty_best != mty_rec1 ? (
+      mty_rec2 = mty_rec1;
+      mty_rec1 = mty_best;
+    );
+  ) : (mty_recrun = 0; mty_reccand = -1;);
 
   // CHANGE OF MIND (Bryan's rule 3), made CUMULATIVE (Bryan,
   // 2026-09-13, second pass): the first version demanded one unbroken
@@ -2205,7 +2225,12 @@ function mty_match_step(kmax) local(k, n, i, nb, fs, pred, tx, ty, tz,
       nb = mty_nodes + (ob * MTY_NMAX + i) * MTY_STRIDE;
       fs = mty_fs(nb);
       mw_seed ? (
-        ev = fs;
+        // recalled hard: in unclaimed territory a fresh hypothesis
+        // starts warm for the recently-heard -- and cools to honest
+        // within a couple of notes unless the path confirms it.
+        // "The assumed next, until wrong."
+        ev = fs * (mw_nm && ob == mty_rec1 ? 1.4
+                   : mw_nm && ob == mty_rec2 ? 1.2 : 1);
       ) : (
         // hypothesis: the sound is at node i now, so one displacement
         // ago it was at loc(i) - d -- the best old evidence within R
@@ -2768,6 +2793,8 @@ mty_nov_run = 0;
 mty_i = 0;
 loop(MTY_NOBJ, mty_lastn[mty_i] = -1; mty_i += 1;);
 ph_armed = -1;
+mty_rec1 = -1;
+mty_rec2 = -1;
 // authority starts full on a fresh instance only -- @init re-runs on
 // transport and must not absolve anyone; @serialize restores saved
 // shyness after this
@@ -3653,6 +3680,15 @@ mty_best >= 0 && mty_bestE > 0.30 ? (
       gfx_drawstr("   home rule -- obj ");
       gfx_drawnumber(mty_best + 1, 0);
       gfx_drawstr(" led raw but is far from home");
+    ) :
+    // recency breaks unclaimed-ground ties: in territory nobody owns,
+    // the last thing heard holds hardest -- priming as a tie-break
+    (mw_nm && (mty_best == mty_rec1 || mty_sec == mty_rec1)) ? (
+      gfx_r = 0.35; gfx_g = 0.95; gfx_b = 0.55;
+      gfx_drawstr("MONTY   HEARING  OBJECT ");
+      gfx_drawnumber(mty_rec1 + 1, 0);
+      gfx_r = 0.50; gfx_g = 0.54; gfx_b = 0.58;
+      gfx_drawstr("   recency -- the last thing heard holds");
     ) :
     // the glance breaks what the map couldn't: a recent phrase whose
     // contour clearly favors one contender. Witness, not filter --
