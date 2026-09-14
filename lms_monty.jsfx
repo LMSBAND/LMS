@@ -1699,7 +1699,9 @@ function mty_clear(ob) local(i) (
   memset(mty_cex + ob * CEX_MAX * CEX_STR, 0, CEX_MAX * CEX_STR);
   mty_kin[ob] = 0;
   i = 0;
-  loop(MTY_BARS, mty_bar[i * MTY_NOBJ + ob] = 0; i += 1;);
+  loop(MTY_BARS, mty_bar[i * MTY_NOBJ + ob] = 0; i += 1;  memset(mty_dir + ob * MTY_NMAX, 0, MTY_NMAX);
+);
+  memset(mty_dir + ob * MTY_NMAX, 0, MTY_NMAX);
 );
 
 // Is this object on its own learned bars right now (one bar of slack
@@ -1841,6 +1843,24 @@ function mty_percept() local(li, ch, w, sw, sc, f, h1, hv, k) (
 // Append with dedup, MTY_DEDUP in printed meters. A revisit inside the
 // radius refines the stored node by running average instead of minting a
 // twin -- so a held note converges instead of spending the whole graph.
+function mty_dir_rebuild_ob(ob) local(i, j, w) (
+  memset(mty_dir + ob * MTY_NMAX, 0, MTY_NMAX);
+  i = 0;
+  loop(mty_n[ob],
+    j = 0;
+    loop(mty_n[ob],
+      w = mty_edge[ob * MTY_NMAX * MTY_NMAX + i * MTY_NMAX + j];
+      w > 0 ? (
+        mty_dir[ob * MTY_NMAX + i] +=
+          w * sign(mty_nodes[(ob * MTY_NMAX + j) * MTY_STRIDE]
+                   - mty_nodes[(ob * MTY_NMAX + i) * MTY_STRIDE]);
+      );
+      j += 1;
+    );
+    i += 1;
+  );
+);
+
 // Returns the node index the percept landed on (merge, append, or
 // eviction-replace), so the caller can chain order memory off it.
 function mty_learn(ob) local(nb, i, n, dx, dy, dz, best, bi, d2, h, k,
@@ -1913,6 +1933,7 @@ function mty_learn(ob) local(nb, i, n, dx, dy, dz, best, bi, d2, h, k,
         k += 1;                         // would be a false memory
       );
       mty_lastn[ob] == i ? mty_lastn[ob] = -1;
+      mty_dir_rebuild_ob(ob);       // bearings derive from edges
     );
     nb = mty_nodes + (ob * MTY_NMAX + i) * MTY_STRIDE;
     nb[0] = p_m; nb[1] = p_place; nb[2] = p_sal;
@@ -1935,6 +1956,11 @@ function mty_learn2(ob) local(li) (
     mty_lastn[ob] >= 0 && mty_lastn[ob] != li ? (
       mty_edge[ob * MTY_NMAX * MTY_NMAX
                + mty_lastn[ob] * MTY_NMAX + li] += 1;
+      // and the bearing: the predecessor's habit leans the way it
+      // just walked
+      mty_dir[ob * MTY_NMAX + mty_lastn[ob]] +=
+        sign(mty_nodes[(ob * MTY_NMAX + li) * MTY_STRIDE]
+             - mty_nodes[(ob * MTY_NMAX + mty_lastn[ob]) * MTY_STRIDE]);
     );
     mty_lastn[ob] = li;
   );
@@ -2346,11 +2372,17 @@ function mty_match_step(kmax) local(k, n, i, nb, fs, pred, tx, ty, tz,
               < r2 * (mty_tolx > 1 ? 2 : 1) ? (
               // the order gain: geometry says this predecessor is
               // POSSIBLE; the edge says the teaching actually walked
-              // j -> i in this direction. Staying on a node is always
+              // j -> i in this direction; and failing the exact
+              // edge, the BEARING says whether the move at least
+              // goes the way j habitually goes -- fuzzy match with a
+              // direction, 70% credit. Staying on a node is always
               // legal (a held note is not a transition).
               cand = mty_evp[j] * (j == i ? 1
-                : (1 - ow) + ow * (mty_edge[ob * MTY_NMAX * MTY_NMAX
-                                            + j * MTY_NMAX + i] > 0));
+                : (1 - ow) + ow * (
+                    mty_edge[ob * MTY_NMAX * MTY_NMAX
+                             + j * MTY_NMAX + i] > 0 ? 1
+                  : mty_dir[ob * MTY_NMAX + j]
+                      * (nb[0] - jb[0]) > 0 ? 0.7 : 0));
               cand > pred ? pred = cand;
             );
           );
@@ -2729,6 +2761,17 @@ mty_pvs = mty_kin + MTY_NOBJ;         // [ob] note-bet strike counter
 // assigned pattern or assigned noise, never assigned nothing).
 MTY_BARS = 1024;
 mty_bar = mty_pvs + MTY_NOBJ;         // [bar * NOBJ + ob]
+
+// ---- BEARING: the arrow, generalized (Bryan: "getting a fuzzy
+// match with a direction" should be the easy game) ----
+// Per node, a running signed habit of which way it exits (+up/-down,
+// weighted by walks). At order weight 1 the exact-edge gain made
+// close-but-not-identical renditions die on every near-miss node
+// pair; bearing gives a directionally-agreeing move 70% credit where
+// the exact edge gives 100% and a contrary move gets nothing.
+// Derived from the edges; rebuilt after loads and evictions.
+mty_dir = mty_bar + MTY_BARS * MTY_NOBJ;   // [ob * NMAX + node]
+
 
 
 
@@ -4231,6 +4274,12 @@ mser_v >= 3 && mser_v <= 10 ? (
   );
   mser_v >= 9 ? file_mem(0, mty_kin, MTY_NOBJ);
   mser_v >= 10 ? file_mem(0, mty_bar, MTY_BARS * MTY_NOBJ);
+  // bearings are derived from edges: rebuild after a read (file_avail
+  // is non-negative when reading)
+  file_avail(0) >= 0 ? (
+    mser_i = 0;
+    loop(MTY_NOBJ, mty_dir_rebuild_ob(mser_i); mser_i += 1;);
+  );
 ) : (mser_v == 1 || mser_v == 2) ? (
   mser_no = mser_v == 1 ? 8 : MTY_NOBJ;
   file_mem(0, mty_n, mser_no);
