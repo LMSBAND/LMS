@@ -92,7 +92,7 @@ local function parse_brain(raw)
   local nobj = ver == 1 and NOBJ_V1 or NOBJ_V2
   local stride = ver >= 3 and 9 or 8      -- v3 added z (log2 IOI seconds)
   -- v4 appends the occurrence memory after the node block: 3 per slot
-  if ver < 1 or ver > 12 then return nil, ver end
+  if ver < 1 or ver > 13 then return nil, ver end
   local brain = { ver = ver, slots = {} }
   local base = 1 + nobj
   for ob = 1, nobj do

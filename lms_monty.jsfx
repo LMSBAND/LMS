@@ -1791,10 +1791,18 @@ function mty_clear(ob) local(i) (
   loop(MTY_BARS, mty_bar[i * MTY_NOBJ + ob] = 0; i += 1;  memset(mty_dir + ob * MTY_NMAX, 0, MTY_NMAX);
   memset(mty_varr + ob * MTY_NMAX, 0, MTY_NMAX);
   mty_taught[ob] = 0;
+  mty_timbn[ob] = 0;
+  memset(mty_timb + ob * TB, 0, TB);
+  memset(mty_tch + ob * TC, 0, TC);
+  mty_Etm[ob] = 0; mty_Etc[ob] = 0;
 );
   memset(mty_dir + ob * MTY_NMAX, 0, MTY_NMAX);
   memset(mty_varr + ob * MTY_NMAX, 0, MTY_NMAX);
   mty_taught[ob] = 0;
+  mty_timbn[ob] = 0;
+  memset(mty_timb + ob * TB, 0, TB);
+  memset(mty_tch + ob * TC, 0, TC);
+  mty_Etm[ob] = 0; mty_Etc[ob] = 0;
 );
 
 // Is this object on its own learned bars right now (one bar of slack
@@ -2437,13 +2445,16 @@ function mty_verdict() local(ob, e) (
   ob = 0;
   loop(MTY_NOBJ - 1,                       // the room ranks separately
     mty_n[ob] > 0 ? (
-      // an object's evidence is the louder of its two witnesses: the
-      // fundamental's compounding path (voice 0) OR the second
-      // ridge's feature presence (voice 1). In a mix the bass drives
-      // voice 0 and the horn drives voice 1, so the sax -- taught
-      // from its solo -- lights here on voice 1 alone, no attend, no
-      // contrast. A second voice made a first-class witness.
+      // THE FEDERATION VERDICT. Four witnesses on one object, each in
+      // its own frame: the melody (compounding path), the second
+      // voice (feature presence), the timbre expert (color), the
+      // touch expert (felt bass). Any competent witness can light the
+      // object -- so the sax, silent to the melody LM in a mix,
+      // lights on TIMBRE alone -- and agreement among them is the
+      // strongest signal of all. Noisy-OR: 1 - product of doubts, so
+      // one strong witness suffices and several compound.
       e = max(mty_E[ob] * (1 - slider11), mty_v2[ob]);
+      e = 1 - (1 - e) * (1 - 0.85 * mty_Etm[ob]) * (1 - 0.6 * mty_Etc[ob]);
       e > mty_bestE ? (
         mty_secE = mty_bestE; mty_sec = mty_best;
         mty_bestE = e; mty_best = ob;
@@ -3266,6 +3277,93 @@ mty_v2f = mty_v2 + MTY_NOBJ;          // [ob] FOUND (place only), the
                                       // backseat: matched, not voting
 p2_tim = mty_v2f + MTY_NOBJ;          // [4] second ridge's timbre
 
+// ---- THE FEDERATION: three experts on one raw image ----
+// The melody LM (nodes/edges above) is the SHAPE expert -- the ear.
+// These two are experts of the ear's LEAKS, re-reading the raw NAP
+// each an expert of what the pitch tracker threw away:
+//   TIMBRE LM (the eye's mode): the spectral texture SEEN as a
+//     pattern -- nap_mean at harmonics 1..TB of the pitch,
+//     normalized, so a sax is a sax at any note. Material, not shape.
+//   TOUCH LM (the body): the felt bass -- low-frequency energy in TC
+//     bands, the thing you feel in your chest, that the ear overshot.
+// Each learns its own per-object profile while armed, matches the raw
+// every frame, and votes as an independent witness. None consumes the
+// melody LM's conclusion; all three tap the same raw image.
+TB = 8;                               // timbre harmonic bins
+TC = 4;                               // touch low-frequency bins
+mty_timb  = p2_tim + 4;               // [ob*TB] learned timbre envelope
+mty_tch   = mty_timb + MTY_NOBJ * TB; // [ob*TC] learned bass profile
+mty_Etm   = mty_tch + MTY_NOBJ * TC;  // [ob] timbre evidence (live)
+mty_Etc   = mty_Etm + MTY_NOBJ;       // [ob] touch evidence (live)
+cur_tm    = mty_Etc + MTY_NOBJ;       // [TB] this frame's timbre
+cur_tc    = cur_tm + TB;              // [TC] this frame's bass
+mty_timbn = cur_tc + TC;              // [ob] sense-profile learn count
+
+// Read the two leaks off the raw NAP for the current frame. Timbre is
+// harmonic-normalized (pitch-invariant); touch is the low CF energy,
+// felt not pitched, so it is read straight from place with no
+// normalization -- the body does not transpose the bass.
+function mty_sense_now() local(i, s, e, ch, plo) (
+  i = 0; loop(TB, cur_tm[i] = 0; i += 1;);
+  i = 0; loop(TC, cur_tc[i] = 0; i += 1;);
+  sai_f0 > 0 ? (
+    s = 0;
+    i = 0;
+    loop(TB, e = mty_place_at((i + 1) * sai_f0); cur_tm[i] = e; s += e; i += 1;);
+    s > 0.000000001 ? (i = 0; loop(TB, cur_tm[i] /= s; i += 1;););
+  );
+  // touch: sum nap_mean into TC log bands below ~320 Hz (high channel
+  // index = low CF), normalized to the band total so it is a shape,
+  // not a level
+  s = 0; ch = 0;
+  loop(n_ch,
+    plo = pole_freqs[ch];
+    plo < 320 && plo > 20 ? (
+      // band index: 0 = 160-320, 1 = 80-160, 2 = 40-80, 3 = 20-40
+      i = min(TC - 1, floor(log(320 / plo) / log(2)));
+      cur_tc[i] += max(nap_mean[ch], 0);
+      s += max(nap_mean[ch], 0);
+    );
+    ch += 1;
+  );
+  s > 0.000000001 ? (i = 0; loop(TC, cur_tc[i] /= s; i += 1;););
+);
+
+// A profile match: 1 minus the mean absolute difference, floored at 0.
+function mty_prof_match(a, b, nn) local(i, d) (
+  d = 0; i = 0;
+  loop(nn, d += abs(a[i] - b[i]); i += 1;);
+  max(0, 1 - d);
+);
+
+// While armed, each expert running-averages its object's profile
+// toward the current reading -- learning the color and the low end
+// alongside the shape.
+function mty_sense_learn(ob) local(i, h) (
+  h = mty_timbn[ob];
+  i = 0; loop(TB, mty_timb[ob * TB + i] =
+                   (mty_timb[ob * TB + i] * h + cur_tm[i]) / (h + 1); i += 1;);
+  i = 0; loop(TC, mty_tch[ob * TC + i] =
+                   (mty_tch[ob * TC + i] * h + cur_tc[i]) / (h + 1); i += 1;);
+  mty_timbn[ob] = min(h + 1, 400);
+);
+
+// Each frame: every expert votes -- eases its evidence toward how well
+// its object's profile matches the raw right now. Independent of the
+// melody LM, of pitch, of each other.
+function mty_sense_match() local(ob, mtm, mtc) (
+  ob = 0;
+  loop(MTY_NOBJ - 1,
+    (mty_timbn[ob] > 2 && sai_f0 > 0) ? (
+      mtm = mty_prof_match(cur_tm, mty_timb + ob * TB, TB);
+      mtc = mty_prof_match(cur_tc, mty_tch + ob * TC, TC);
+    ) : (mtm = 0; mtc = 0);
+    mty_Etm[ob] += (mtm - mty_Etm[ob]) * (mtm > mty_Etm[ob] ? 0.2 : 0.05);
+    mty_Etc[ob] += (mtc - mty_Etc[ob]) * (mtc > mty_Etc[ob] ? 0.2 : 0.05);
+    ob += 1;
+  );
+);
+
 
 
 
@@ -3460,6 +3558,8 @@ mty_disc_ob = -1;
 mty_nov_run = 0;
 memset(mty_v2, 0, MTY_NOBJ);
 memset(mty_v2f, 0, MTY_NOBJ);
+memset(mty_Etm, 0, MTY_NOBJ);
+memset(mty_Etc, 0, MTY_NOBJ);
 mty_i = 0;
 loop(MTY_NOBJ, mty_lastn[mty_i] = -1; mty_i += 1;);
 ph_armed = -1;
@@ -3654,6 +3754,9 @@ slider1 < 0.5 ? (
 
       // the second voice votes every frame it has a salient ridge
       mty_voice2();
+      // the timbre and touch experts read the raw and vote
+      mty_sense_now();
+      mty_sense_match();
 
       // the contrast fire: edge-triggered, once, into the lowest
       // empty slot -- built here at a frame boundary so the graph is
@@ -3825,6 +3928,8 @@ slider1 < 0.5 ? (
                 // it clears any stale discovered mark on this slot
                 mty_taught[slider15 - 1] = 1;
                 mty_disc[slider15 - 1] = 0;
+                // the timbre and touch experts learn this object too
+                slider15 - 1 != MTY_BG ? mty_sense_learn(slider15 - 1);
               );
             );
           );
@@ -4836,6 +4941,13 @@ loop(MTY_NOBJ,
       gfx_r = 0.45; gfx_g = 0.55; gfx_b = 0.62;
       gfx_drawstr("  ~found");
     );
+    // the federation, visible: which experts vote for this object now
+    gmr != MTY_BG ? (
+      mty_Etm[gmr] > 0.45 ? (gfx_r = 0.40; gfx_g = 0.85; gfx_b = 0.95;
+                             gfx_drawstr("  T"););
+      mty_Etc[gmr] > 0.45 ? (gfx_r = 0.90; gfx_g = 0.55; gfx_b = 0.35;
+                             gfx_drawstr("  B"););
+    );
   );
 
   gmr += 1;
@@ -4954,9 +5066,10 @@ last_cap = mouse_cap;
 // v10 added the bar map -- territory earned by being heard.
 // v11 added learned per-node variance -- the wiggle is knowledge.
 // v12 added the taught flag -- purposeful learning outranks daughters.
-mser_v = 12;
+// v13 added the timbre and touch experts -- the federation is learned.
+mser_v = 13;
 file_var(0, mser_v);
-mser_v >= 3 && mser_v <= 12 ? (
+mser_v >= 3 && mser_v <= 13 ? (
   file_mem(0, mty_n, MTY_NOBJ);
   file_mem(0, mty_nodes, MTY_NOBJ * MTY_NMAX * MTY_STRIDE);
   mser_v >= 4 ? file_mem(0, mty_occ, MTY_NOBJ * 3);
@@ -4971,6 +5084,11 @@ mser_v >= 3 && mser_v <= 12 ? (
   mser_v >= 10 ? file_mem(0, mty_bar, MTY_BARS * MTY_NOBJ);
   mser_v >= 11 ? file_mem(0, mty_varr, MTY_NOBJ * MTY_NMAX);
   mser_v >= 12 ? file_mem(0, mty_taught, MTY_NOBJ);
+  mser_v >= 13 ? (
+    file_mem(0, mty_timb, MTY_NOBJ * TB);
+    file_mem(0, mty_tch, MTY_NOBJ * TC);
+    file_mem(0, mty_timbn, MTY_NOBJ);
+  );
   // bearings are derived from edges: rebuild after a read (file_avail
   // is non-negative when reading)
   file_avail(0) >= 0 ? (
