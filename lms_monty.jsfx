@@ -1476,7 +1476,8 @@ function sai_quality(lag) local(e_maj, e_min, e_root, s, margin, big) (
 );
 
 function sai_track() local(lo, hi, i, best, bi, pk, ym, y0, yp, den, d, lag,
-                           f, m, note, cents, k, tot, n, conf) (
+                           f, m, note, cents, k, tot, n, conf,
+                           best2, bi2, rr, sc2, sw2, w2, ch) (
   sai_lgclr ? (
     sai_lgclr = 0;
     memset(sai_lgn, 0, LOG_N);
@@ -1576,10 +1577,55 @@ function sai_track() local(lo, hi, i, best, bi, pk, ym, y0, yp, den, d, lag,
       sai_lgn[k] += 1;
       sai_lgc[k] += cents;
     );
+
+    // ---- THE SECOND RIDGE (Bryan: "we're working with the ear's
+    // version of a jpg") ----
+    // The marginal is a comb; the fundamental above is one number
+    // saved from a full picture. Find the strongest OTHER ridge --
+    // the loudest local peak in the window that is not within a
+    // semitone of the fundamental and is not sitting on one of its
+    // harmonics or subharmonics (those are the same voice wearing a
+    // multiple). If it clears the salience floor on its own, that is
+    // a second voice, and in a mix it is often the horn the first
+    // ridge overshot. Instrumentation only for now: measured and
+    // shown, not yet learned. If it lights where the sax lives, the
+    // capture is recoverable and multi-voice is worth the build.
+    sai_m2 = 0; sai_sal2 = 0;
+    conf ? (
+      best2 = -1; bi2 = -1;
+      i = lo + 1;
+      while(i < hi ? (
+        (sai_mg[i] > sai_mg[i - 1] && sai_mg[i] >= sai_mg[i + 1]
+         && sai_mg[i] > best2) ? (
+          // reject the fundamental's own neighborhood and its
+          // integer harmonics/subharmonics (ratio near a whole
+          // number either way)
+          rr = i / lag; rr < 1 ? rr = 1 / rr;
+          abs(i - lag) > lag * 0.06
+            && abs(rr - floor(rr + 0.5)) > 0.06 ?
+            (best2 = sai_mg[i]; bi2 = i;);
+        );
+        i += 1; 1;
+      ) : 0);
+      bi2 > lo && bi2 < hi && best2 > 1.6 * tot / n ? (
+        sai_m2 = 69 + 12 * log((srate / bi2) / 440) / log(2);
+        sai_sal2 = tot > 0 ? best2 * n / tot : 0;
+        sai_lag2 = bi2;
+        // the place centroid of the second ridge, for the readout
+        sc2 = 0; sw2 = 0; ch = 0;
+        loop(n_ch,
+          w2 = max(sai_img[ch * sai_w + bi2], 0);
+          sw2 += w2; sc2 += w2 * c_lp[ch];
+          ch += 1;
+        );
+        sai_place2 = sw2 > 0 ? sc2 / sw2 : 0;
+      );
+    );
   ) : (
     sai_hold = 0;
     sai_f0 = 0;
     sai_last_m = -999;
+    sai_m2 = 0; sai_sal2 = 0;
     sai_q_cur = 0; sai_q_run = 0; sai_qual = 0;
   );
 );
@@ -4343,6 +4389,18 @@ ghas ? (
   gfx_drawstr("  ");
   sai_cents >= 0 ? gfx_drawstr("+");
   gfx_drawnumber(sai_cents, 0); gfx_drawstr(" cents");
+  // the second ridge, if there is one -- the voice the fundamental
+  // overshot. If this reads the sax's register on the full mix, the
+  // horn is capturable and multi-voice is worth building.
+  sai_m2 > 0 ? (
+    gfx_r = 0.40; gfx_g = 0.85; gfx_b = 0.95;
+    gfx_x = gfx_w - 250; gfx_y = 20;
+    gfx_drawstr("2ND  ");
+    gfx_drawstr(note_name(floor(sai_m2 + 0.5) % 12));
+    gfx_drawnumber(floor(floor(sai_m2 + 0.5) / 12) - 1, 0);
+    gfx_drawstr("  sal ");
+    gfx_drawnumber(sai_sal2, 1);
+  );
 ) : (
   gfx_r = 0.38; gfx_g = 0.40; gfx_b = 0.44;
   gfx_x = gfx_w - 250; gfx_y = 6;
