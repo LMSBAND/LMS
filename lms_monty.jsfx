@@ -210,7 +210,7 @@ slider10:0<0,1,1{Half ERB (83 ch, reference),Whole ERB (42 ch, half cost)}>-Chan
 slider11:0.9<0.5,0.99,0.01>-Path memory (evidence carry per frame)
 slider12:0.6<0,1,0.05>-Pitch weight (0 = transposition invariant)
 slider13:1<0.5,3,0.1>-Tolerance scale
-slider14:0.97<0.8,1,0.005>-Silence decay per frame
+slider14:0.9<0.5,1,0.005>-Silence decay (per half second of gap)
 slider15:0<0,9,1>-Learn slot (0 = off, 9 = background)
 
 // ---- LESIONS (audiomonty/lesions.py, ported) ----
@@ -2609,10 +2609,19 @@ function mty_ct_live() local(ob, k, e, net, t, expd, any) (
 // the same while the lick breathes. Space is part of the lick
 // (Bryan, 2026-09-13), so room frames barely leak at all.
 function mty_silence(rate) local(i) (
-  i = 0;
-  loop(MTY_NOBJ * MTY_NMAX, mty_ev[i] *= rate; i += 1;);
-  i = 0;
-  loop(MTY_NOBJ, mty_E[i] *= rate; i += 1;);
+  // THE LAST FRAME-CLOCK HOLDOUT (Bryan, watching the loop: "the
+  // slope forms and disappears"): this leak ran per frame -- 0.97 at
+  // 86 fps is 93% of the evidence gone per second of gap, so every
+  // rest between notes drained what the notes had just built, and
+  // support sawtoothed at a 36% ceiling on a taught region. The
+  // leak now ticks on the half-second observation clock like
+  // everything else. Green survives for beats -- actually, this time.
+  mty_gapf % 43 == 0 ? (
+    i = 0;
+    loop(MTY_NOBJ * MTY_NMAX, mty_ev[i] *= rate; i += 1;);
+    i = 0;
+    loop(MTY_NOBJ, mty_E[i] *= rate; i += 1;);
+  );
   mty_gapf += 1;
   // silence past the path gap also breaks the onset chain (the next
   // note's interval would be measured against a different take) and
