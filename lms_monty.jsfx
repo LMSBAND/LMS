@@ -2300,10 +2300,29 @@ function mty_pred_check() local(ob, pos, j, nb, hasedge, hitj, d) (
 // second ridge; it feeds the verdict as an alternate witness. This
 // is what makes the sax recognizable in a mix: its graph, taught
 // from the solo, gets covered by the mix's second ridge and lights.
-function mty_voice2() local(ob, i, nb, dm, dp, fs, bestfs) (
+function mty_voice2() local(ob, i, nb, dm, dp, fs, bestf, bestv, f0b,
+                            h1, hv, kt, k, d, tol) (
+  // FOUND vs VOTING (Bryan): a ridge in an object's register is
+  // FOUND. It only VOTES if it is competent -- if it also sounds
+  // like that object. The gap between the two is the indicator we
+  // needed: "something is up there, but it isn't the horn." Found
+  // is pitch+place; voting is found AND timbre. The competent-
+  // witness veto, dropped to the level of a single ridge.
+  sai_m2 > 0 && sai_sal2 > 1.6 ? (
+    f0b = srate / sai_lag2;
+    h1 = mty_place_at(f0b);
+    k = 0;
+    loop(4,
+      h1 > 0.000000000001 ? (
+        hv = max(mty_place_at((k + 2) * f0b), 0.000000000001);
+        p2_tim[k] = min(max(log(hv / h1) / log(10), -2), 1);
+      ) : p2_tim[k] = 0;
+      k += 1;
+    );
+  );
   ob = 0;
   loop(MTY_NOBJ - 1,
-    bestfs = 0;
+    bestf = 0; bestv = 0;
     (sai_m2 > 0 && sai_sal2 > 1.6 && mty_n[ob] > 0) ? (
       i = 0;
       loop(mty_n[ob],
@@ -2311,15 +2330,23 @@ function mty_voice2() local(ob, i, nb, dm, dp, fs, bestfs) (
         dm = abs(sai_m2 - nb[0]) / (0.9 * slider13);
         dp = abs(sai_place2 - nb[1]) / (0.5 * slider13);
         (dm < 1 && dp < 1) ? (
-          fs = (1 - dm * dm) * (1 - dp * dp);
-          fs > bestfs ? bestfs = fs;
+          fs = (1 - dm * dm) * (1 - dp * dp);          // FOUND: place
+          fs > bestf ? bestf = fs;
+          // VOTING: found times timbre agreement at this node
+          kt = 0; tol = 0.6 * slider13;
+          k = 0;
+          loop(4,
+            d = abs(p2_tim[k] - nb[3 + k]);
+            kt += d >= tol ? 0 : 1 - (d / tol) * (d / tol);
+            k += 1;
+          );
+          fs * kt * 0.25 > bestv ? bestv = fs * kt * 0.25;
         );
         i += 1;
       );
     );
-    // ease toward the current match, decay when absent -- a steady
-    // second-voice match saturates near its feature score
-    mty_v2[ob] += (bestfs - mty_v2[ob]) * (bestfs > mty_v2[ob] ? 0.25 : 0.06);
+    mty_v2f[ob] += (bestf - mty_v2f[ob]) * (bestf > mty_v2f[ob] ? 0.25 : 0.06);
+    mty_v2[ob]  += (bestv - mty_v2[ob])  * (bestv > mty_v2[ob]  ? 0.25 : 0.06);
     ob += 1;
   );
 );
@@ -3235,6 +3262,9 @@ mty_taught = mty_varr + MTY_NOBJ * MTY_NMAX;  // [ob] 1 = deliberately
                                       // taught, outranks daughters
 mty_v2 = mty_taught + MTY_NOBJ;       // [ob] second-voice evidence,
                                       // live (not serialized)
+mty_v2f = mty_v2 + MTY_NOBJ;          // [ob] FOUND (place only), the
+                                      // backseat: matched, not voting
+p2_tim = mty_v2f + MTY_NOBJ;          // [4] second ridge's timbre
 
 
 
@@ -3429,6 +3459,7 @@ att_cool = 0;
 mty_disc_ob = -1;
 mty_nov_run = 0;
 memset(mty_v2, 0, MTY_NOBJ);
+memset(mty_v2f, 0, MTY_NOBJ);
 mty_i = 0;
 loop(MTY_NOBJ, mty_lastn[mty_i] = -1; mty_i += 1;);
 ph_armed = -1;
@@ -4796,6 +4827,14 @@ loop(MTY_NOBJ,
     gmr != MTY_BG && mty_auth[gmr] < 0.5 ? (
       gfx_r = 0.85; gfx_g = 0.50; gfx_b = 0.30;
       gfx_drawstr("  shy");
+    );
+    // FOUND BUT NOT VOTING: a second ridge covers this object's
+    // register (found) but doesn't sound like it (not voting) --
+    // matched, backseat, along for the ride. The register is
+    // occupied, but not by this.
+    gmr != MTY_BG && mty_v2f[gmr] > 0.30 && mty_v2[gmr] < 0.5 * mty_v2f[gmr] ? (
+      gfx_r = 0.45; gfx_g = 0.55; gfx_b = 0.62;
+      gfx_drawstr("  ~found");
     );
   );
 
