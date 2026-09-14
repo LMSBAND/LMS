@@ -1701,9 +1701,11 @@ function mty_clear(ob) local(i) (
   i = 0;
   loop(MTY_BARS, mty_bar[i * MTY_NOBJ + ob] = 0; i += 1;  memset(mty_dir + ob * MTY_NMAX, 0, MTY_NMAX);
   memset(mty_varr + ob * MTY_NMAX, 0, MTY_NMAX);
+  mty_taught[ob] = 0;
 );
   memset(mty_dir + ob * MTY_NMAX, 0, MTY_NMAX);
   memset(mty_varr + ob * MTY_NMAX, 0, MTY_NMAX);
+  mty_taught[ob] = 0;
 );
 
 // Is this object on its own learned bars right now (one bar of slack
@@ -1724,6 +1726,30 @@ function mty_barown(b) local(k, v, bm, bo) (
     );
     bm >= 30 ? bo : -1;
   ) : -1;
+);
+
+// Who does the MAP expect in bar b? Recognition-earned ownership
+// first; failing that, any object whose TAUGHT span covers the bar,
+// projected one bar past each end (Bryan: "learn it on bar 2 3 and
+// 4, the next bar should be assumed to own it just like the first").
+// A taught span warms its own seeds immediately -- it should never
+// wait to be recognized in its own bars to be predicted there.
+function mty_beat_owner(b) local(o, k, ts, lo, hi) (
+  o = mty_barown(b);
+  o >= 0 ? o : (
+    ts = max(ts_num, 1);
+    o = -1;
+    k = 0;
+    loop(MTY_NOBJ - 1,
+      mty_occ[k * 3] > 0 && o < 0 ? (
+        lo = mty_occ[k * 3 + 1] - ts;      // one bar of projection
+        hi = mty_occ[k * 3 + 2] + ts;      // each side of the span
+        (b + 1) * ts > lo && b * ts < hi ? o = k;
+      );
+      k += 1;
+    );
+    o;
+  );
 );
 
 function mty_home(ob) (
@@ -2191,8 +2217,8 @@ function mty_start_match() local(gap) (
   mw_bown = -1; mw_pown = -1;
   (play_state & 1) ? (
     mw_i2 = floor(beat_position / max(ts_num, 1));
-    mw_bown = mty_barown(mw_i2);
-    mw_bown < 0 ? mw_pown = mty_barown(mw_i2 - 1);
+    mw_bown = mty_beat_owner(mw_i2);
+    mw_bown < 0 ? mw_pown = mty_beat_owner(mw_i2 - 1);
   );
   // settle the previous prophecy first: anticipation is a bet too
   // (Bryan: "if it anticipates something in bar three and it never
@@ -2398,12 +2424,18 @@ function mty_match_step(kmax) local(k, n, i, nb, fs, pred, tx, ty, tz,
         // "The assumed next, until wrong."
         ev = fs * max(
                max(
+                 max(
                  // the bar remembers who lives here; an unowned bar
                  // inherits its neighbor's tenant
                  ob == mw_bown && ob != MTY_BG ? 1.45
                    : mw_bown < 0 && ob == mw_pown && ob != MTY_BG ? 1.3 : 1,
                  mw_nm && ob == mty_rec1 ? 1.4
                    : mw_nm && ob == mty_rec2 ? 1.2 : 1),
+                 // ARMED = ASSUMED: while you are teaching a slot, the
+                 // map's prediction IS that slot (Bryan: a learned
+                 // pattern should always start predicted as itself)
+                 (slider15 >= 1 && slider15 < 1 + MTY_BG
+                  && ob == slider15 - 1) ? 1.6 : 1),
                ob == mw_ant ? 1.3 : 1);
         // SUPPRESSION (Bryan: "in unknown territory, suppress the
         // close losers until we are sure the first guess isn't
@@ -2976,6 +3008,8 @@ mty_antcool = mty_dir + MTY_NOBJ * MTY_NMAX;  // [ob] failed-prophecy
 // and the feature tolerance widens AT THAT NODE to match the spread
 // actually seen. Tight notes stay strict; wiggly notes forgive.
 mty_varr = mty_antcool + MTY_NOBJ;    // [ob * NMAX + node], semitones
+mty_taught = mty_varr + MTY_NOBJ * MTY_NMAX;  // [ob] 1 = deliberately
+                                      // taught, outranks daughters
 
 
 
@@ -3493,6 +3527,11 @@ slider1 < 0.5 ? (
               (slider15 - 1 == MTY_BG || mty_bg_fs() < 0.80) ? (
                 mty_learn2(slider15 - 1);
                 mty_occ_note(slider15 - 1);
+                // a purposefully-taught object outranks its grip
+                // daughters forever: taught status is a fact, and
+                // it clears any stale discovered mark on this slot
+                mty_taught[slider15 - 1] = 1;
+                mty_disc[slider15 - 1] = 0;
               );
             );
           );
@@ -4022,6 +4061,33 @@ ghas ? (
     gfx_drawstr("no graphs yet -- arm LEARN on a slot below and play the object");
   );
 
+  // ---- THE MAP READOUT (Bryan: "tell me which object owns it, which
+  // owns the next, which owns the previous") ----
+  // The three bars around the playhead and their owners, live -- also
+  // the instrument for the beats-vs-bars worry: if these land on the
+  // wrong bar, the time signature is misreading and you will see it.
+  (play_state & 1) ? (
+    gmb = floor(beat_position / max(ts_num, 1));
+    gfx_setfont(1, "Arial", 11);
+    gfx_r = 0.55; gfx_g = 0.58; gfx_b = 0.62; gfx_a = 1;
+    gfx_x = ggx; gfx_y = gty - 16;
+    gfx_drawstr("MAP  bar "); gfx_drawnumber(gmb + 1, 0); gfx_drawstr(":  ");
+    gmk = -1;
+    loop(3,
+      gmk += 1;
+      gmo = mty_beat_owner(gmb - 1 + gmk);
+      gmk == 1 ? (gfx_r = 0.90; gfx_g = 0.90; gfx_b = 0.70;)
+               : (gfx_r = 0.45; gfx_g = 0.48; gfx_b = 0.52;);
+      gfx_drawstr(gmk == 0 ? "prev " : gmk == 1 ? "[ " : "next ");
+      gmo < 0 ? gfx_drawstr("--")
+      : gmo == MTY_BG ? gfx_drawstr("room")
+      : (gfx_drawstr("obj "); gfx_drawnumber(gmo + 1, 0);
+         mty_taught[gmo] ? gfx_drawstr("*"););
+      gmk == 1 ? gfx_drawstr(" ]");
+      gfx_drawstr("   ");
+    );
+  );
+
   // ---- the flinch strip ----
   // The last ~24 s of verdict drawn against the transport's bars: the
   // residual with a timestamp. Drop a wrong note into a learned spot
@@ -4548,9 +4614,10 @@ last_cap = mouse_cap;
 // v9 added kinship -- the family tree is a fact about the brain.
 // v10 added the bar map -- territory earned by being heard.
 // v11 added learned per-node variance -- the wiggle is knowledge.
-mser_v = 11;
+// v12 added the taught flag -- purposeful learning outranks daughters.
+mser_v = 12;
 file_var(0, mser_v);
-mser_v >= 3 && mser_v <= 11 ? (
+mser_v >= 3 && mser_v <= 12 ? (
   file_mem(0, mty_n, MTY_NOBJ);
   file_mem(0, mty_nodes, MTY_NOBJ * MTY_NMAX * MTY_STRIDE);
   mser_v >= 4 ? file_mem(0, mty_occ, MTY_NOBJ * 3);
@@ -4564,6 +4631,7 @@ mser_v >= 3 && mser_v <= 11 ? (
   mser_v >= 9 ? file_mem(0, mty_kin, MTY_NOBJ);
   mser_v >= 10 ? file_mem(0, mty_bar, MTY_BARS * MTY_NOBJ);
   mser_v >= 11 ? file_mem(0, mty_varr, MTY_NOBJ * MTY_NMAX);
+  mser_v >= 12 ? file_mem(0, mty_taught, MTY_NOBJ);
   // bearings are derived from edges: rebuild after a read (file_avail
   // is non-negative when reading)
   file_avail(0) >= 0 ? (
