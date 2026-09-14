@@ -3592,25 +3592,49 @@ ghas ? (
   ggw = gfx_w - ggx - 12;
   ggh = gmyy - gy0 - 96;      // 60 px below belong to the flinch strip
 
-  // axes: C1..C8 in semitones across (the note log's own range), the
-  // pole ladder's octaves of CF up, high frequencies at the top like
-  // the image
-  ggm0 = LOG_LO; ggm1 = LOG_LO + LOG_N;
-  ggp1 = c_lp[0]; ggp0 = c_lp[n_ch - 1];
+  // axes AUTO-ZOOMED TO THE DATA (Bryan, from the screenshots: "all
+  // the action happens between C3 and C4" -- the ladder spans eight
+  // octaves, a guitar spans three, and the picture was mostly empty
+  // ceremony). Scan every stored node, pad, enforce a minimum window,
+  // fall back to the full frame when nothing is learned yet.
+  ggm0 = 999; ggm1 = -999; ggp0 = 999; ggp1 = -999;
+  gob = 0;
+  loop(MTY_NOBJ,
+    gi = 0;
+    loop(mty_n[gob],
+      gnb = mty_nodes + (gob * MTY_NMAX + gi) * MTY_STRIDE;
+      gnb[0] < ggm0 ? ggm0 = gnb[0]; gnb[0] > ggm1 ? ggm1 = gnb[0];
+      gnb[1] < ggp0 ? ggp0 = gnb[1]; gnb[1] > ggp1 ? ggp1 = gnb[1];
+      gi += 1;
+    );
+    gob += 1;
+  );
+  ggm0 > ggm1 ? (
+    ggm0 = LOG_LO; ggm1 = LOG_LO + LOG_N;
+    ggp1 = c_lp[0]; ggp0 = c_lp[n_ch - 1];
+  ) : (
+    ggm0 -= 3; ggm1 += 3;
+    ggm1 - ggm0 < 24 ? (
+      gm = (ggm0 + ggm1) * 0.5; ggm0 = gm - 12; ggm1 = gm + 12;
+    );
+    ggp0 -= 0.4; ggp1 += 0.4;
+    ggp1 - ggp0 < 2 ? (
+      gv = (ggp0 + ggp1) * 0.5; ggp0 = gv - 1; ggp1 = gv + 1;
+    );
+  );
   ggp1 <= ggp0 ? ggp1 = ggp0 + 1;
 
   gfx_setfont(1, "Arial", 10);
-  gt = 0;
-  loop(8,
-    gm = 24 + gt * 12;                 // the C of each octave
+  gm = ceil(ggm0 / 12) * 12;           // every C inside the window
+  while(gm <= ggm1 ? (
     gx = ggx + (gm - ggm0) * ggw / (ggm1 - ggm0);
     gfx_r = 0.13; gfx_g = 0.14; gfx_b = 0.17; gfx_a = 1;
     gfx_rect(gx, ggy, 1, ggh);
     gfx_r = 0.42; gfx_g = 0.45; gfx_b = 0.50;
     gfx_x = gx + 3; gfx_y = ggy + ggh - 12;
-    gfx_drawstr("C"); gfx_drawnumber(gt + 1, 0);
-    gt += 1;
-  );
+    gfx_drawstr("C"); gfx_drawnumber(floor(gm / 12) - 1, 0);
+    gm += 12; 1;
+  ) : 0);
   gt = ceil(ggp0);
   while(gt <= ggp1 ? (
     gy = ggy + (ggp1 - gt) * ggh / (ggp1 - ggp0);
@@ -3686,6 +3710,13 @@ ghas ? (
           gx2 = ggx + (gnb[0] - ggm0) * ggw / (ggm1 - ggm0);
           gy2 = ggy + (ggp1 - gnb[1]) * ggh / (ggp1 - ggp0);
           gfx_line(gx, gy, gx2, gy2, 1);
+          // the direction bead: edges are one-way, so show it --
+          // a brighter dot at three quarters of the way TOWARD the
+          // destination. The web reads as flow, not wire.
+          mty_col(gao, 0.45);
+          gfx_circle(gx + (gx2 - gx) * 0.75,
+                     gy + (gy2 - gy) * 0.75, 1.6, 1, 1);
+          mty_col(gao, 0.13);
         );
         gj += 1;
       );
