@@ -1794,7 +1794,8 @@ function mty_clear(ob) local(i) (
   mty_timbn[ob] = 0;
   memset(mty_timb + ob * TB, 0, TB);
   memset(mty_tch + ob * TC, 0, TC);
-  mty_Etm[ob] = 0; mty_Etc[ob] = 0;
+  mty_Etm[ob] = 0; mty_Etc[ob] = 0; mty_Esp[ob] = 0;
+  memset(mty_sp + ob * NSP, 0, NSP);
 );
   memset(mty_dir + ob * MTY_NMAX, 0, MTY_NMAX);
   memset(mty_varr + ob * MTY_NMAX, 0, MTY_NMAX);
@@ -1802,7 +1803,8 @@ function mty_clear(ob) local(i) (
   mty_timbn[ob] = 0;
   memset(mty_timb + ob * TB, 0, TB);
   memset(mty_tch + ob * TC, 0, TC);
-  mty_Etm[ob] = 0; mty_Etc[ob] = 0;
+  mty_Etm[ob] = 0; mty_Etc[ob] = 0; mty_Esp[ob] = 0;
+  memset(mty_sp + ob * NSP, 0, NSP);
 );
 
 // Is this object on its own learned bars right now (one bar of slack
@@ -2454,7 +2456,7 @@ function mty_verdict() local(ob, e) (
       // strongest signal of all. Noisy-OR: 1 - product of doubts, so
       // one strong witness suffices and several compound.
       e = max(mty_E[ob] * (1 - slider11), mty_v2[ob]);
-      e = 1 - (1 - e) * (1 - 0.85 * mty_Etm[ob]) * (1 - 0.6 * mty_Etc[ob]);
+      e = 1 - (1 - e) * (1 - 0.85 * mty_Etm[ob]) * (1 - 0.6 * mty_Etc[ob]) * (1 - 0.8 * mty_Esp[ob]);
       e > mty_bestE ? (
         mty_secE = mty_bestE; mty_sec = mty_best;
         mty_bestE = e; mty_best = ob;
@@ -3299,6 +3301,25 @@ cur_tm    = mty_Etc + MTY_NOBJ;       // [TB] this frame's timbre
 cur_tc    = cur_tm + TB;              // [TC] this frame's bass
 mty_timbn = cur_tc + TC;              // [ob] sense-profile learn count
 
+// ---- THE SPACE EXPERT: the second ear ----
+// We were summing to mono (spl0+spl1)/2 and throwing stereo away. But
+// pan is a primary separation cue -- engineers pan for separation on
+// PURPOSE -- and in mono a human can't pick those instruments apart
+// either (Bryan). Studio mixes pan by level, so the spatial cue is
+// just the L/R balance per band: a cheap second ear, no second
+// cochlea. Four one-pole-split bands, per-band L and R leaky energy,
+// pan = (L-R)/(L+R). A centered bass reads 0; a panned sax reads its
+// side. Read straight, not normalized -- space is where it is.
+NSP = 4;
+sp_c0 = exp(-2 * $pi * 250 / srate);
+sp_c1 = exp(-2 * $pi * 1000 / srate);
+sp_c2 = exp(-2 * $pi * 4000 / srate);
+spL   = mty_timbn + MTY_NOBJ;         // [NSP] band energy, left
+spR   = spL + NSP;                    // [NSP] band energy, right
+mty_sp  = spR + NSP;                  // [ob*NSP] learned pan profile
+mty_Esp = mty_sp + MTY_NOBJ * NSP;    // [ob] space evidence (live)
+cur_sp  = mty_Esp + MTY_NOBJ;         // [NSP] this frame's pan
+
 // Read the two leaks off the raw NAP for the current frame. Timbre is
 // harmonic-normalized (pitch-invariant); touch is the low CF energy,
 // felt not pitched, so it is read straight from place with no
@@ -3327,9 +3348,25 @@ function mty_sense_now() local(i, s, e, ch, plo) (
     ch += 1;
   );
   s > 0.000000001 ? (i = 0; loop(TC, cur_tc[i] /= s; i += 1;););
+
+  // space: per-band pan, (L-R)/(L+R) energy, +1 hard left .. -1 hard
+  // right, 0 centered. The sax panned left reads positive in its
+  // band; the centered bass reads ~0. What the mixer encoded, decoded.
+  i = 0;
+  loop(NSP,
+    e = spL[i] + spR[i];
+    cur_sp[i] = e > 0.000000000001 ? (spL[i] - spR[i]) / e : 0;
+    i += 1;
+  );
 );
 
 // A profile match: 1 minus the mean absolute difference, floored at 0.
+function mty_prof_match2(a, b, nn) local(i, d) (
+  d = 0; i = 0;
+  loop(nn, d += abs(a[i] - b[i]); i += 1;);
+  max(0, 1 - d / (2 * nn));
+);
+
 function mty_prof_match(a, b, nn) local(i, d) (
   d = 0; i = 0;
   loop(nn, d += abs(a[i] - b[i]); i += 1;);
@@ -3345,13 +3382,15 @@ function mty_sense_learn(ob) local(i, h) (
                    (mty_timb[ob * TB + i] * h + cur_tm[i]) / (h + 1); i += 1;);
   i = 0; loop(TC, mty_tch[ob * TC + i] =
                    (mty_tch[ob * TC + i] * h + cur_tc[i]) / (h + 1); i += 1;);
+  i = 0; loop(NSP, mty_sp[ob * NSP + i] =
+                   (mty_sp[ob * NSP + i] * h + cur_sp[i]) / (h + 1); i += 1;);
   mty_timbn[ob] = min(h + 1, 400);
 );
 
 // Each frame: every expert votes -- eases its evidence toward how well
 // its object's profile matches the raw right now. Independent of the
 // melody LM, of pitch, of each other.
-function mty_sense_match() local(ob, mtm, mtc) (
+function mty_sense_match() local(ob, mtm, mtc, msp) (
   ob = 0;
   loop(MTY_NOBJ - 1,
     (mty_timbn[ob] > 2 && sai_f0 > 0) ? (
@@ -3360,6 +3399,8 @@ function mty_sense_match() local(ob, mtm, mtc) (
     ) : (mtm = 0; mtc = 0);
     mty_Etm[ob] += (mtm - mty_Etm[ob]) * (mtm > mty_Etm[ob] ? 0.2 : 0.05);
     mty_Etc[ob] += (mtc - mty_Etc[ob]) * (mtc > mty_Etc[ob] ? 0.2 : 0.05);
+    msp = (mty_timbn[ob] > 2) ? mty_prof_match2(cur_sp, mty_sp + ob * NSP, NSP) : 0;
+    mty_Esp[ob] += (msp - mty_Esp[ob]) * (msp > mty_Esp[ob] ? 0.2 : 0.05);
     ob += 1;
   );
 );
@@ -3560,6 +3601,10 @@ memset(mty_v2, 0, MTY_NOBJ);
 memset(mty_v2f, 0, MTY_NOBJ);
 memset(mty_Etm, 0, MTY_NOBJ);
 memset(mty_Etc, 0, MTY_NOBJ);
+memset(mty_Esp, 0, MTY_NOBJ);
+memset(spL, 0, NSP);
+memset(spR, 0, NSP);
+sp_l0=0;sp_l1=0;sp_l2=0;sp_r0=0;sp_r1=0;sp_r2=0;
 mty_i = 0;
 loop(MTY_NOBJ, mty_lastn[mty_i] = -1; mty_i += 1;);
 ph_armed = -1;
@@ -3649,6 +3694,25 @@ slider1 < 0.5 ? (
   // period out, which is exactly the octave error the SAI exists not
   // to make.
   ear_step((spl0 + spl1) * 0.5, slider7 < 0.5);
+
+  // THE SECOND EAR: 4-band L/R energy for the pan sense. Parallel
+  // one-pole lowpasses split each channel; bands are the successive
+  // differences; energy leaks at ~20 ms. The cochlea stays mono (the
+  // binaural SAI is a different animal); this rides beside it, cheap.
+  sp_l0 += (1 - sp_c0) * (spl0 - sp_l0);
+  sp_l1 += (1 - sp_c1) * (spl0 - sp_l1);
+  sp_l2 += (1 - sp_c2) * (spl0 - sp_l2);
+  sp_r0 += (1 - sp_c0) * (spl1 - sp_r0);
+  sp_r1 += (1 - sp_c1) * (spl1 - sp_r1);
+  sp_r2 += (1 - sp_c2) * (spl1 - sp_r2);
+  spL[0] += 0.001 * (sp_l0 * sp_l0 - spL[0]);
+  spL[1] += 0.001 * ((sp_l1 - sp_l0) * (sp_l1 - sp_l0) - spL[1]);
+  spL[2] += 0.001 * ((sp_l2 - sp_l1) * (sp_l2 - sp_l1) - spL[2]);
+  spL[3] += 0.001 * ((spl0 - sp_l2) * (spl0 - sp_l2) - spL[3]);
+  spR[0] += 0.001 * (sp_r0 * sp_r0 - spR[0]);
+  spR[1] += 0.001 * ((sp_r1 - sp_r0) * (sp_r1 - sp_r0) - spR[1]);
+  spR[2] += 0.001 * ((sp_r2 - sp_r1) * (sp_r2 - sp_r1) - spR[2]);
+  spR[3] += 0.001 * ((spl1 - sp_r2) * (spl1 - sp_r2) - spR[3]);
 
   // the raw-timbre resonators: mix the input against each tuned
   // harmonic and leak toward it. 12 ms integration, ~one hop.
@@ -4543,6 +4607,14 @@ gfx_drawnumber(n_ch, 0); gfx_drawstr(" x ");
 gfx_drawnumber(sai_w, 0); gfx_drawstr(" @ ");
 gfx_drawnumber(srate / sai_hop, 0); gfx_drawstr(" fps");
 
+// the stereo field, live: the pan of the high band (where the sax
+// lives), so you can SEE the sax sitting on the left
+gsp = cur_sp[2];
+gfx_r = 0.60; gfx_g = 0.85; gfx_b = 0.45; gfx_a = 1;
+gfx_x = 300; gfx_y = 6;
+gfx_drawstr("HI-BAND ");
+gfx_drawstr(gsp > 0.15 ? "<<LEFT" : gsp < -0.15 ? "RIGHT>>" : "center");
+
 // The note is shown next to the frequency, never instead of it. Hz is
 // what was measured; the note name is an interpretation laid over it, and
 // the cents are how far the interpretation had to stretch.
@@ -4984,6 +5056,8 @@ loop(MTY_NOBJ,
                              gfx_drawstr("  T"););
       mty_Etc[gmr] > 0.45 ? (gfx_r = 0.90; gfx_g = 0.55; gfx_b = 0.35;
                              gfx_drawstr("  B"););
+      mty_Esp[gmr] > 0.45 ? (gfx_r = 0.60; gfx_g = 0.85; gfx_b = 0.45;
+                             gfx_drawstr("  S"););
     );
   );
 
@@ -5104,9 +5178,10 @@ last_cap = mouse_cap;
 // v11 added learned per-node variance -- the wiggle is knowledge.
 // v12 added the taught flag -- purposeful learning outranks daughters.
 // v13 added the timbre and touch experts -- the federation is learned.
-mser_v = 13;
+// v14 added the space expert (pan) -- the second ear.
+mser_v = 14;
 file_var(0, mser_v);
-mser_v >= 3 && mser_v <= 13 ? (
+mser_v >= 3 && mser_v <= 14 ? (
   file_mem(0, mty_n, MTY_NOBJ);
   file_mem(0, mty_nodes, MTY_NOBJ * MTY_NMAX * MTY_STRIDE);
   mser_v >= 4 ? file_mem(0, mty_occ, MTY_NOBJ * 3);
@@ -5126,6 +5201,7 @@ mser_v >= 3 && mser_v <= 13 ? (
     file_mem(0, mty_tch, MTY_NOBJ * TC);
     file_mem(0, mty_timbn, MTY_NOBJ);
   );
+  mser_v >= 14 ? file_mem(0, mty_sp, MTY_NOBJ * NSP);
   // bearings are derived from edges: rebuild after a read (file_avail
   // is non-negative when reading)
   file_avail(0) >= 0 ? (
