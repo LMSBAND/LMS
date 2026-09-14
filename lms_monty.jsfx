@@ -2183,17 +2183,39 @@ function mty_start_match() local(gap) (
     mw_bown = mty_barown(mw_i2);
     mw_bown < 0 ? mw_pown = mty_barown(mw_i2 - 1);
   );
+  // settle the previous prophecy first: anticipation is a bet too
+  // (Bryan: "if it anticipates something in bar three and it never
+  // makes it and starts again on one" -- in a loop, the bar-3 object
+  // was ETERNALLY awaited, a free thumb on its seeds every lap). If
+  // the entrance was wrapped away from or passed without the awaited
+  // object going green, it cools for 32 notes; a fulfilled entrance
+  // costs nothing.
+  mty_antprev >= 0 ? (
+    mty_best == mty_antprev && mty_bestE > 0.30 ? (
+      mty_antprev = -1;                        // fulfilled
+    ) : (beat_position < mty_antlb - 0.5
+         || beat_position > mty_antb + max(ts_num, 1)) ? (
+      mty_antcool[mty_antprev] = 32;           // the ghost habituates
+      mty_antprev = -1;
+    );
+  );
+  mty_antlb = beat_position;
+
   mw_ant = -1; mw_antd = 1000000;
   (play_state & 1) ? (
     mw_i2 = 0;
     loop(MTY_NOBJ - 1,
-      mty_occ[mw_i2 * 3] > 0 ? (
+      mty_occ[mw_i2 * 3] > 0 && mty_antcool[mw_i2] <= 0 ? (
         mw_d = mty_occ[mw_i2 * 3 + 1] - beat_position;
         mw_d > 0 && mw_d < 2 * max(ts_num, 1) && mw_d < mw_antd ? (
           mw_antd = mw_d; mw_ant = mw_i2;
         );
       );
       mw_i2 += 1;
+    );
+    mw_ant >= 0 ? (
+      mty_antprev = mw_ant;
+      mty_antb = mty_occ[mw_ant * 3 + 1];
     );
   );
   mw_ob = 0; mw_ni = 0; mw_active = 1;
@@ -2802,6 +2824,8 @@ mty_bar = mty_pvs + MTY_NOBJ;         // [bar * NOBJ + ob]
 // the exact edge gives 100% and a contrary move gets nothing.
 // Derived from the edges; rebuilt after loads and evictions.
 mty_dir = mty_bar + MTY_BARS * MTY_NOBJ;   // [ob * NMAX + node]
+mty_antcool = mty_dir + MTY_NOBJ * MTY_NMAX;  // [ob] failed-prophecy
+                                      // cooldown, in proven notes
 
 
 
@@ -3001,6 +3025,7 @@ ph_armed = -1;
 mty_rec1 = -1;
 mty_rec2 = -1;
 mty_lastm = -999;
+mty_antprev = -1;
 // authority starts full on a fresh instance only -- @init re-runs on
 // transport and must not absolve anyone; @serialize restores saved
 // shyness after this
@@ -3230,6 +3255,11 @@ slider1 < 0.5 ? (
           // arrives from nowhere)
           mty_jump = mty_lastm > -900 ? abs(p_m - mty_lastm) : 0;
           mty_lastm = p_m;
+          mty_i = 0;
+          loop(MTY_NOBJ,
+            mty_antcool[mty_i] > 0 ? mty_antcool[mty_i] -= 1;
+            mty_i += 1;
+          );
           // settle every standing bet BEFORE this note's walk runs,
           // so the flinch and the bonus shape the matching they earned
           mty_pred_check();
