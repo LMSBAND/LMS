@@ -267,7 +267,7 @@ slider22:0<0,1,1{Off (teach BG manually),On (quiet percepts feed BG -- legacy)}>
 // has no interval and stamps the timeless sentinel, which gates
 // nothing, ever. At weight 1 the match radius spans about +-20%
 // timing slack -- human, not quantized.
-slider23:0<0,1,0.05>Time weight (0 = timeless, rhythm invisible)
+slider23:1<0,1,0.05>Time weight (0 = timeless, rhythm invisible)
 
 // ---- THE SENSORIMOTOR LOOP, and OBJECTS THAT NAME THEMSELVES ----
 // Monty's two defining habits, last to arrive here. ATTENTION: a TORN
@@ -300,7 +300,7 @@ slider24:1<0,1,1{Off,On}>Auto-discover new objects
 // Bryan's framing, kept: episodic Monty is a Turing machine that
 // halts on accept. This is the non-universal inversion of it -- it
 // accepts precisely by never halting.
-slider25:1<0,1,0.05>Order weight (0 = unordered cloud, 1 = strict sequence)
+slider25:0<0,1,0.05>Order weight (0 = unordered cloud, 1 = strict sequence)
 
 // Audio passes through untouched. This is a MONITOR: the cochlea and the
 // image are a tap off the signal, and the thing you hear is the thing you
@@ -2275,8 +2275,17 @@ function mty_verdict() local(ob, e) (
   // grace expires a ballad mid-rest and coddles a fast run; sixteen
   // notes is two phrases in any tempo, by construction). Rests cost
   // nothing: no notes, no aging.
+  // THE LOCK IS STICKY ABOUT WHO IT IS (Bryan: "keeps getting it and
+  // resetting it... suppression"). The bug: the lock re-grabbed to
+  // whoever was momentarily best, so a shared note that flipped
+  // 'best' to the rival for one frame handed the lock -- and its
+  // 1.35x bonus, and the suppression of everyone else -- to the
+  // rival, resetting the true object mid-verdict. Now the lock
+  // refreshes on its own holder every green frame and only TRANSFERS
+  // when a challenger decisively beats the incumbent (1.3x raw).
   mty_best >= 0 && !mty_bgwin && mty_bestE > 0.30 ? (
-    mty_lock = mty_best;
+    mty_lock < 0 || mty_best == mty_lock
+      || mty_E[mty_best] > 1.3 * mty_E[mty_lock] ? mty_lock = mty_best;
     mty_lockn = mty_notec;
   ) : (
     mty_lock >= 0 && mty_notec - mty_lockn > 16 ? mty_lock = -1;
@@ -2514,7 +2523,33 @@ function mty_remove(ob, r) local(n, k, b, nb1, nb2) (
   mty_n[ob] = n;
 );
 
-function mty_grip(ob) local(i, li, prev, cmin, cmax, k, nb) (
+// Shake the tails: the confirmed core is the hits>=3 pitch range;
+// never-confirmed nodes (hits<=1) more than 6 semitones outside it
+// are removed outright. Safe any time a verdict was held -- the
+// outlier clip Bryan wanted to do by hand.
+function mty_prune(ob) local(i, cmin, cmax, nb) (
+  cmin = 1000; cmax = -1000;
+  i = 0;
+  loop(mty_n[ob],
+    nb = mty_nodes + (ob * MTY_NMAX + i) * MTY_STRIDE;
+    nb[7] >= 3 ? (
+      nb[0] < cmin ? cmin = nb[0];
+      nb[0] > cmax ? cmax = nb[0];
+    );
+    i += 1;
+  );
+  cmin <= cmax ? (
+    i = mty_n[ob] - 1;
+    while(i >= 0 ? (
+      nb = mty_nodes + (ob * MTY_NMAX + i) * MTY_STRIDE;
+      nb[7] <= 1 && (nb[0] < cmin - 6 || nb[0] > cmax + 6) ?
+        mty_remove(ob, i);
+      i -= 1; 1;
+    ) : 0);
+  );
+);
+
+function mty_grip(ob) local(i, li, prev, k, nb) (
   // absorb: the phrase's percepts through the normal learner, with
   // the road chained as edges
   prev = -1;
@@ -2541,27 +2576,7 @@ function mty_grip(ob) local(i, li, prev, cmin, cmax, k, nb) (
     i += 1;
   );
 
-  // shake the tails: the confirmed core is the hits>=3 pitch range;
-  // never-confirmed nodes far outside it are removed outright
-  cmin = 1000; cmax = -1000;
-  i = 0;
-  loop(mty_n[ob],
-    nb = mty_nodes + (ob * MTY_NMAX + i) * MTY_STRIDE;
-    nb[7] >= 3 ? (
-      nb[0] < cmin ? cmin = nb[0];
-      nb[0] > cmax ? cmax = nb[0];
-    );
-    i += 1;
-  );
-  cmin <= cmax ? (
-    i = mty_n[ob] - 1;
-    while(i >= 0 ? (
-      nb = mty_nodes + (ob * MTY_NMAX + i) * MTY_STRIDE;
-      nb[7] <= 1 && (nb[0] < cmin - 6 || nb[0] > cmax + 6) ?
-        mty_remove(ob, i);
-      i -= 1; 1;
-    ) : 0);
-  );
+  mty_prune(ob);
 );
 
 // Phrase end: one glance. Compute the contour, learn it if a slot was
@@ -2667,7 +2682,11 @@ function mty_contour_close() local(i, m, pm2, net, rng, trn, ld, mn, mx,
       mty_grip(mty_lock);
       mty_grip_note = mty_frames;
       mty_grip_who = mty_lock;
-    );
+    ) :
+    // even when the take doesn't earn a full grip, a held verdict
+    // earns the outlier clip -- shed the tails without absorbing
+    mty_lock >= 0 && mty_lock != MTY_BG && mty_bestE > 0.35
+      && slider15 < 1 ? mty_prune(mty_lock);
   );
   ph_n = 0;
   ph_armed = -1;
