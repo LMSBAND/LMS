@@ -2293,6 +2293,37 @@ function mty_pred_check() local(ob, pos, j, nb, hasedge, hitj, d) (
   );
 );
 
+// THE SECOND VOICE, AS A WITNESS. The second ridge (sai_m2/place2)
+// votes by feature presence -- pitch and place, no path, no order
+// (a voice we don't yet track a trajectory for still knows where it
+// is). Per object, a leaky estimate of how well its nodes cover the
+// second ridge; it feeds the verdict as an alternate witness. This
+// is what makes the sax recognizable in a mix: its graph, taught
+// from the solo, gets covered by the mix's second ridge and lights.
+function mty_voice2() local(ob, i, nb, dm, dp, fs, bestfs) (
+  ob = 0;
+  loop(MTY_NOBJ - 1,
+    bestfs = 0;
+    (sai_m2 > 0 && sai_sal2 > 1.6 && mty_n[ob] > 0) ? (
+      i = 0;
+      loop(mty_n[ob],
+        nb = mty_nodes + (ob * MTY_NMAX + i) * MTY_STRIDE;
+        dm = abs(sai_m2 - nb[0]) / (0.9 * slider13);
+        dp = abs(sai_place2 - nb[1]) / (0.5 * slider13);
+        (dm < 1 && dp < 1) ? (
+          fs = (1 - dm * dm) * (1 - dp * dp);
+          fs > bestfs ? bestfs = fs;
+        );
+        i += 1;
+      );
+    );
+    // ease toward the current match, decay when absent -- a steady
+    // second-voice match saturates near its feature score
+    mty_v2[ob] += (bestfs - mty_v2[ob]) * (bestfs > mty_v2[ob] ? 0.25 : 0.06);
+    ob += 1;
+  );
+);
+
 // ---- THE MATCH WALK ----
 // The evidence recurrence, amortized like the SAI's own channel walk: a
 // few nodes per sample across the hop, so the frame's 70k node-pair scans
@@ -2379,7 +2410,13 @@ function mty_verdict() local(ob, e) (
   ob = 0;
   loop(MTY_NOBJ - 1,                       // the room ranks separately
     mty_n[ob] > 0 ? (
-      e = mty_E[ob] * (1 - slider11);      // normalize the compounding
+      // an object's evidence is the louder of its two witnesses: the
+      // fundamental's compounding path (voice 0) OR the second
+      // ridge's feature presence (voice 1). In a mix the bass drives
+      // voice 0 and the horn drives voice 1, so the sax -- taught
+      // from its solo -- lights here on voice 1 alone, no attend, no
+      // contrast. A second voice made a first-class witness.
+      e = max(mty_E[ob] * (1 - slider11), mty_v2[ob]);
       e > mty_bestE ? (
         mty_secE = mty_bestE; mty_sec = mty_best;
         mty_bestE = e; mty_best = ob;
@@ -3196,6 +3233,8 @@ mty_antcool = mty_dir + MTY_NOBJ * MTY_NMAX;  // [ob] failed-prophecy
 mty_varr = mty_antcool + MTY_NOBJ;    // [ob * NMAX + node], semitones
 mty_taught = mty_varr + MTY_NOBJ * MTY_NMAX;  // [ob] 1 = deliberately
                                       // taught, outranks daughters
+mty_v2 = mty_taught + MTY_NOBJ;       // [ob] second-voice evidence,
+                                      // live (not serialized)
 
 
 
@@ -3389,6 +3428,7 @@ att_frames = 0;
 att_cool = 0;
 mty_disc_ob = -1;
 mty_nov_run = 0;
+memset(mty_v2, 0, MTY_NOBJ);
 mty_i = 0;
 loop(MTY_NOBJ, mty_lastn[mty_i] = -1; mty_i += 1;);
 ph_armed = -1;
@@ -3580,6 +3620,9 @@ slider1 < 0.5 ? (
         nap_k = 0;
       );
       mty_frames += 1;
+
+      // the second voice votes every frame it has a salient ridge
+      mty_voice2();
 
       // the contrast fire: edge-triggered, once, into the lowest
       // empty slot -- built here at a frame boundary so the graph is
