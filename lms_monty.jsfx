@@ -2469,6 +2469,101 @@ function mty_ct_score(eb, net, rng, trn, ld) local(d) (
   max(0, 1 - d / 2);
 );
 
+// ---- GRIP: a completed pattern absorbs its path ----
+// (Bryan: "a new bar activates a stored pattern... if the pattern
+// completes to some deviation, the points on the path get added, AND
+// it removes outliers from the tails.") Not training mode:
+// completion-gated consolidation. When a phrase ends with an object
+// having held the verdict and (if it has exemplars) landed its
+// contour, the phrase's buffered percepts are walked through the
+// normal learner -- revisits refine, new ground appends, the road
+// gets edges -- and then the tails are shaken: never-confirmed
+// nodes (hits <= 1) far outside the confirmed core are removed
+// outright. The bat lesson made structural: the eleventh run's new
+// road joins the map, and the map sheds what no run ever used.
+
+// remove node r from ob, compacting the last node into its place
+// (edges, bearing, variance, evidence move with it)
+function mty_remove(ob, r) local(n, k, b, nb1, nb2) (
+  n = mty_n[ob] - 1;
+  r != n ? (
+    memcpy(mty_nodes + (ob * MTY_NMAX + r) * MTY_STRIDE,
+           mty_nodes + (ob * MTY_NMAX + n) * MTY_STRIDE, MTY_STRIDE);
+    b = ob * MTY_NMAX * MTY_NMAX;
+    k = 0;
+    loop(MTY_NMAX,
+      mty_edge[b + r * MTY_NMAX + k] = mty_edge[b + n * MTY_NMAX + k];
+      mty_edge[b + k * MTY_NMAX + r] = mty_edge[b + k * MTY_NMAX + n];
+      k += 1;
+    );
+    mty_dir[ob * MTY_NMAX + r]  = mty_dir[ob * MTY_NMAX + n];
+    mty_varr[ob * MTY_NMAX + r] = mty_varr[ob * MTY_NMAX + n];
+    mty_ev[ob * MTY_NMAX + r]   = mty_ev[ob * MTY_NMAX + n];
+    mty_lastn[ob] == n ? mty_lastn[ob] = r;
+  );
+  k = 0;
+  loop(MTY_NMAX,
+    mty_edge[ob * MTY_NMAX * MTY_NMAX + n * MTY_NMAX + k] = 0;
+    mty_edge[ob * MTY_NMAX * MTY_NMAX + k * MTY_NMAX + n] = 0;
+    k += 1;
+  );
+  mty_dir[ob * MTY_NMAX + n] = 0;
+  mty_varr[ob * MTY_NMAX + n] = 0;
+  mty_ev[ob * MTY_NMAX + n] = 0;
+  mty_lastn[ob] == r ? mty_lastn[ob] = -1;
+  mty_n[ob] = n;
+);
+
+function mty_grip(ob) local(i, li, prev, cmin, cmax, k, nb) (
+  // absorb: the phrase's percepts through the normal learner, with
+  // the road chained as edges
+  prev = -1;
+  i = 0;
+  loop(ph_n,
+    p_m     = ph_buf[i * PH_STR];
+    p_place = ph_buf[i * PH_STR + 2];
+    p_sal   = ph_buf[i * PH_STR + 3];
+    p_tim[0] = ph_buf[i * PH_STR + 4];
+    p_tim[1] = ph_buf[i * PH_STR + 5];
+    p_tim[2] = ph_buf[i * PH_STR + 6];
+    p_tim[3] = ph_buf[i * PH_STR + 7];
+    p_z     = ph_buf[i * PH_STR + 8];
+    p_x = -p_m * MTY_XPS; p_y = p_place * MTY_YPO;
+    mty_jump = i > 0 ? abs(p_m - ph_buf[(i - 1) * PH_STR]) : 0;
+    li = mty_learn(ob);
+    prev >= 0 && li >= 0 && li != prev ? (
+      mty_edge[ob * MTY_NMAX * MTY_NMAX + prev * MTY_NMAX + li] += 1;
+      mty_dir[ob * MTY_NMAX + prev] +=
+        sign(mty_nodes[(ob * MTY_NMAX + li) * MTY_STRIDE]
+             - mty_nodes[(ob * MTY_NMAX + prev) * MTY_STRIDE]);
+    );
+    li >= 0 ? prev = li;
+    i += 1;
+  );
+
+  // shake the tails: the confirmed core is the hits>=3 pitch range;
+  // never-confirmed nodes far outside it are removed outright
+  cmin = 1000; cmax = -1000;
+  i = 0;
+  loop(mty_n[ob],
+    nb = mty_nodes + (ob * MTY_NMAX + i) * MTY_STRIDE;
+    nb[7] >= 3 ? (
+      nb[0] < cmin ? cmin = nb[0];
+      nb[0] > cmax ? cmax = nb[0];
+    );
+    i += 1;
+  );
+  cmin <= cmax ? (
+    i = mty_n[ob] - 1;
+    while(i >= 0 ? (
+      nb = mty_nodes + (ob * MTY_NMAX + i) * MTY_STRIDE;
+      nb[7] <= 1 && (nb[0] < cmin - 6 || nb[0] > cmax + 6) ?
+        mty_remove(ob, i);
+      i -= 1; 1;
+    ) : 0);
+  );
+);
+
 // Phrase end: one glance. Compute the contour, learn it if a slot was
 // armed during the phrase, and score it against everyone's exemplars
 // both upright and in the mirror.
@@ -2478,10 +2573,10 @@ function mty_contour_close() local(i, m, pm2, net, rng, trn, ld, mn, mx,
     mn = 1000; mx = -1000; trn = 0; dprev = 0;
     i = 0;
     loop(ph_n,
-      m = ph_buf[i * 2];
+      m = ph_buf[i * PH_STR];
       m < mn ? mn = m; m > mx ? mx = m;
       i > 0 ? (
-        dcur = m - ph_buf[(i - 1) * 2];
+        dcur = m - ph_buf[(i - 1) * PH_STR];
         abs(dcur) > 0.6 ? (
           dprev != 0 && dcur * dprev < 0 ? trn += 1;
           dprev = dcur;
@@ -2489,9 +2584,9 @@ function mty_contour_close() local(i, m, pm2, net, rng, trn, ld, mn, mx,
       );
       i += 1;
     );
-    net = ph_buf[(ph_n - 1) * 2] - ph_buf[0];
+    net = ph_buf[(ph_n - 1) * PH_STR] - ph_buf[0];
     rng = mx - mn;
-    ld  = log(max((ph_buf[(ph_n - 1) * 2 + 1] - ph_buf[1]) * sai_hop
+    ld  = log(max((ph_buf[(ph_n - 1) * PH_STR + 1] - ph_buf[1]) * sai_hop
                   / srate, 0.05)) / log(2);
 
     // learn: the phrase belongs to whichever slot was armed in it
@@ -2559,6 +2654,20 @@ function mty_contour_close() local(i, m, pm2, net, rng, trn, ld, mn, mx,
       : mty_ct_ob >= 0 && mty_ct_ob != mty_disc_ob
         ? mty_kin[mty_disc_ob] = mty_ct_ob + 1;
     );
+
+    // THE GRIP PAYOUT: completion-gated. The lock held the verdict,
+    // wasn't toasted, the phrase is substantial, nobody is armed,
+    // discovery isn't mid-mint -- and if the object has contour
+    // exemplars, it landed the ending. Then the variant's whole
+    // path joins the original, and the tails get shaken.
+    mty_lock >= 0 && mty_lock != MTY_BG && mty_lock != mty_disc_ob
+      && mty_bestE > 0.35 && !mty_ctfl[mty_lock]
+      && ph_n >= 4 && slider15 < 1
+      && (mty_cexn[mty_lock] == 0 || mty_ctc[mty_lock] >= 0.55) ? (
+      mty_grip(mty_lock);
+      mty_grip_note = mty_frames;
+      mty_grip_who = mty_lock;
+    );
   );
   ph_n = 0;
   ph_armed = -1;
@@ -2598,7 +2707,7 @@ function mty_ct_live() local(ob, k, e, net, t, expd, any) (
       ob += 1;
     );
   ) : (
-    net = ph_buf[(ph_n - 1) * 2] - ph_buf[0];
+    net = ph_buf[(ph_n - 1) * PH_STR] - ph_buf[0];
     ob = 0;
     loop(MTY_NOBJ - 1,
       mty_cexn[ob] > 0 && !mty_ctfl[ob] ? (
@@ -2791,10 +2900,11 @@ mty_Epos = mty_cmc + MTY_NOBJ;        // [ob] argmax evidence node: WHERE
 // files opinions in banners, it never touches the evidence. The
 // glance picks the draft; the walk keeps the gavel.
 PH_MAX   = 64;
-ph_buf   = mty_Epos + MTY_NOBJ;       // [note * 2]: pitch, frame
+PH_STR   = 10;                        // pitch, frame, place, sal,
+ph_buf   = mty_Epos + MTY_NOBJ;       // timbre x4, z, pad
 CEX_MAX  = 8;                         // exemplars per object
 CEX_STR  = 5;                         // net, range, turns, log2dur, n
-mty_cexn = ph_buf + PH_MAX * 2;       // [ob] exemplar counts
+mty_cexn = ph_buf + PH_MAX * PH_STR;  // [ob] exemplar counts
 mty_cex  = mty_cexn + MTY_NOBJ;       // [ob*CEX_MAX*CEX_STR ...]
 mty_ctc  = mty_cex + MTY_NOBJ * CEX_MAX * CEX_STR;  // [ob] upright score
 mty_cti  = mty_ctc + MTY_NOBJ;        // [ob] mirrored score
@@ -3287,8 +3397,17 @@ slider1 < 0.5 ? (
           // and the glance-band takes its note: pitch and when, for
           // the phrase-end contour
           ph_n < PH_MAX ? (
-            ph_buf[ph_n * 2]     = p_m;
-            ph_buf[ph_n * 2 + 1] = mty_frames;
+            // the full percept rides the buffer now: a completed
+            // pattern pays out by absorbing its whole path (GRIP)
+            ph_buf[ph_n * PH_STR]     = p_m;
+            ph_buf[ph_n * PH_STR + 1] = mty_frames;
+            ph_buf[ph_n * PH_STR + 2] = p_place;
+            ph_buf[ph_n * PH_STR + 3] = p_sal;
+            ph_buf[ph_n * PH_STR + 4] = p_tim[0];
+            ph_buf[ph_n * PH_STR + 5] = p_tim[1];
+            ph_buf[ph_n * PH_STR + 6] = p_tim[2];
+            ph_buf[ph_n * PH_STR + 7] = p_tim[3];
+            ph_buf[ph_n * PH_STR + 8] = p_z;
             ph_n += 1;
             mty_ct_live();       // the phrase bet settles as it unfolds
           );
@@ -4107,6 +4226,14 @@ mty_cm_note > 0 && mty_frames - mty_cm_note < 300 ? (
     gfx_drawnumber(min(100 * gmcv / floor(4 * srate / sai_hop), 99), 0);
     gfx_drawstr("%");
   );
+);
+
+// a completed pattern just absorbed its path
+mty_grip_note > 0 && mty_frames - mty_grip_note < 300 ? (
+  gfx_r = 0.35; gfx_g = 0.95; gfx_b = 0.55;
+  gfx_drawstr("    GRIP: obj ");
+  gfx_drawnumber(mty_grip_who + 1, 0);
+  gfx_drawstr(" absorbed that take");
 );
 
 // the sensorimotor loop, visible: the ear is aiming itself
