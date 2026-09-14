@@ -2211,6 +2211,10 @@ function mty_start_match() local(gap) (
   mw_nm = 1;
   mw_i2 = 0;
   loop(MTY_NOBJ - 1, mty_home(mw_i2) ? mw_nm = 0; mw_i2 += 1;);
+  // is the lock HOT -- actually the current verdict holder, not a
+  // ghost coasting its grace? Suppression and the lock's loose
+  // tolerance apply only when it is.
+  mw_lockhot = mty_lock >= 0 && mty_best == mty_lock && mty_bestE > 0.30;
   // ANTICIPATION (Bryan: "flail between, then look forward to the
   // part it knows"): if a learned span's entrance lies within the
   // next two bars, that object pre-warms NOW -- the map read in the
@@ -2420,7 +2424,7 @@ function mty_match_step(kmax) local(k, n, i, nb, fs, pred, tx, ty, tz,
       // object matches with 1.35x tolerance and a doubled radius --
       // hard to knock off the path, and the slack lives only in the
       // matcher, never in the graph
-      mty_tolx = (mw_nm && ob == mty_lock) ? 1.35 : 1;
+      mty_tolx = (mw_nm && ob == mty_lock && mw_lockhot) ? 1.35 : 1;
       fs = mty_fs(nb);
       mw_seed ? (
         // recalled hard: in unclaimed territory a fresh hypothesis
@@ -2450,7 +2454,12 @@ function mty_match_step(kmax) local(k, n, i, nb, fs, pred, tx, ty, tz,
         // evidence still flows, so a truly better rival breaks
         // through while a failing lock collapses under its own
         // bets -- and the lock's death releases the field.
-        mw_nm && mty_lock >= 0 && ob != mty_lock && ob != MTY_BG ?
+        // ...but only while the lock is actively winning (mw_lockhot):
+        // a stale lock coasting into new territory must not suppress
+        // the pattern that is actually playing there. This was the
+        // other half of "grabs then loses it" -- the new pattern was
+        // cooled as a rival to a ghost.
+        mw_nm && mw_lockhot && ob != mty_lock && ob != MTY_BG ?
           ev = min(ev, fs * 0.7);
       ) : (
         // hypothesis: the sound is at node i now, so one displacement
@@ -2727,6 +2736,15 @@ function mty_contour_close() local(i, m, pm2, net, rng, trn, ld, mn, mx,
   );
   ph_n = 0;
   ph_armed = -1;
+  // THE PHRASE IS A LINE, NOT A LOOP (Bryan): the last note added is
+  // the END. Breaking the note-chain at every phrase boundary stops
+  // the seam edge back to the first note -- a looping artifact, and
+  // meaningless unless first and last are the same pitch, in which
+  // case they are the same node and the edge is a skipped self-loop
+  // anyway. Circles that are really circles still form within a
+  // phrase; only the wrap-around line dies.
+  mty_ci = 0;
+  loop(MTY_NOBJ, mty_lastn[mty_ci] = -1; mty_ci += 1;);
 );
 
 // ---- THE PHRASE BET, LIVE (Bryan: "the middles have to not matter") ----
