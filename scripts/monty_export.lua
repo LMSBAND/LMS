@@ -167,9 +167,11 @@ local function parse_brain(raw)
 end
 
 local function ioi_str(z)
-  -- z is log2 of the inter-onset interval in seconds; -100 = timeless
+  -- z is log2 of the inter-onset interval RELATIVE TO THE RUNNING
+  -- PULSE (not seconds -- pulse-normalized so tempo cancels); -100 =
+  -- timeless. 1.0x is on the beat, >1 is a long note, <1 is a fast one.
   if not z or z < -50 then return "   -  " end
-  return string.format("%5.2fs", 2 ^ z)
+  return string.format("%4.2fx", 2 ^ z)
 end
 
 local SLIDER_NAMES = {
