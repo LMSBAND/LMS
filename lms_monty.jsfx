@@ -4764,12 +4764,32 @@ mty_disc_ob >= 0 ? (
   gfx_drawnumber(mty_disc_ob + 1, 0);
 );
 
-// the ear is pointed: listening FOR one object in its band
+// FOCUS: the object (the brain) has aimed the ear at its own
+// register (attention narrows the tracker -- the fundamental in-band
+// IS the target now, so melody and timbre both read the hunted
+// object). Honest present/absent, no hallucination: if it isn't
+// there, the band is empty and the evidence drains.
 floor(slider26 + 0.5) >= 1 ? (
-  gfx_r = 0.40; gfx_g = 0.85; gfx_b = 0.95;
-  gfx_drawstr("    ATTENDING obj ");
-  gfx_drawnumber(floor(slider26 + 0.5), 0);
-  gfx_drawstr(" -- listening for it in its band");
+  gfoc = floor(slider26 + 0.5) - 1;
+  gfe = max(max(mty_E[gfoc] * (1 - slider11), mty_v2[gfoc]),
+            0.85 * mty_Etm[gfoc]);
+  gfx_x = 12; gfx_y = gmyy + 24;
+  gfe > 0.42 ? (
+    gfx_r = 0.35; gfx_g = 0.95; gfx_b = 0.55;
+    gfx_drawstr("FOCUS obj "); gfx_drawnumber(gfoc + 1, 0);
+    gfx_drawstr(":  PRESENT   ");
+    gfx_drawnumber(gfe * 100, 0); gfx_drawstr("%");
+    mty_Etm[gfoc] > 0.45 ? gfx_drawstr("   (timbre confirms)");
+  ) : gfe > 0.15 ? (
+    gfx_r = 0.85; gfx_g = 0.75; gfx_b = 0.35;
+    gfx_drawstr("FOCUS obj "); gfx_drawnumber(gfoc + 1, 0);
+    gfx_drawstr(":  hunting... "); gfx_drawnumber(gfe * 100, 0);
+    gfx_drawstr("%");
+  ) : (
+    gfx_r = 0.55; gfx_g = 0.40; gfx_b = 0.40;
+    gfx_drawstr("FOCUS obj "); gfx_drawnumber(gfoc + 1, 0);
+    gfx_drawstr(":  not here");
+  );
 );
 
 // a contrast object was just derived
@@ -4911,6 +4931,23 @@ loop(MTY_NOBJ,
     gfx_r = 0.80; gfx_g = 0.45; gfx_b = 0.40;
     gfx_x = 141; gfx_y = gmyr + 2;
     gfx_drawstr("CLR");
+  ) :
+  // FOCUS: directed attention, by the LEARN button (Bryan). Click it
+  // and the machine spends the expensive look hunting for THIS object
+  // in the raw -- narrows the ear to its register, points the timbre
+  // expert at the ridge there, and reports PRESENT or ABSENT. One at
+  // a time: attention is not cheap. Only on a taught, resting slot.
+  mty_n[gmr] > 0 && gmr != MTY_BG ? (
+    gfoc = floor(slider26 + 0.5) == gmr + 1;
+    ui_pressed(134, gmyr, 44, 15) ? (
+      slider26 = gfoc ? 0 : gmr + 1;
+      slider_automate(slider26);
+    );
+    ui_toggle(134, gmyr, 44, 15, gfoc);
+    gfoc ? (gfx_r = 0.40; gfx_g = 0.85; gfx_b = 0.95;)
+         : (gfx_r = 0.60; gfx_g = 0.64; gfx_b = 0.68;);
+    gfx_x = 139; gfx_y = gmyr + 2;
+    gfx_drawstr(gfoc ? "FOCUS" : "focus");
   );
 
   // the evidence bar, normalized so a perfect steady match reads 100
