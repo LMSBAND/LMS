@@ -3111,7 +3111,15 @@ slider1 < 0.5 ? (
         // "more ambiguous, differences greater"). A note now learns
         // ONCE at its proving frame, refines on the same half-second
         // re-observation tick the matcher uses, and holds otherwise.
-        (sai_hold == 3 || (sai_hold > 3 && sai_hold % 43 == 0)) ? (
+        //
+        // EXCEPT THE ROOM. The proof gate demands a held pitch, and
+        // hiss never holds one -- field: "recording bg noise, spots
+        // on the graph, none stored." A room is a place, not a
+        // melody; it should not have to sing to be learned. With BG
+        // armed, learning ticks on a steady half-second clock
+        // instead of the note clock.
+        ((floor(slider15 + 0.5) == 1 + MTY_BG && mty_frames % 43 == 0)
+         || sai_hold == 3 || (sai_hold > 3 && sai_hold % 43 == 0)) ? (
           // the body learning its own noise floor: a salient percept
           // ~18 dB under the recent music is the room talking, and it
           // feeds the BG graph on its own -- and claims the frame, so
