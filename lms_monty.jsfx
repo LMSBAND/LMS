@@ -2087,10 +2087,11 @@ function mty_pred_check() local(ob, pos, j, nb, hasedge, hitj, d) (
             !mty_home(ob) && (play_state & 1) && mty_occ[ob * 3] > 0 ?
               mty_cmc[ob] += 60;
           ) : (
-            // death takes two here as well: one tracker blip cannot
-            // execute an object mid-verdict
+            // death takes two here as well -- and the LOCK gets
+            // three: leniency to the owner of the pattern, so a
+            // couple of passing tones cannot unseat a held verdict
             mty_pvs[ob] += 1;
-            mty_pvs[ob] >= 2 ? (
+            mty_pvs[ob] >= (ob == mty_lock ? 3 : 2) ? (
               mty_pvs[ob] = 0;
               j = 0;
               loop(mty_n[ob],
@@ -2521,8 +2522,17 @@ function mty_ct_live() local(ob, k, e, net, t, expd, any) (
         );
         !any ? (
           mty_ctfl[ob] = 1;
-          k = 0;
-          loop(mty_n[ob], mty_ev[ob * MTY_NMAX + k] *= 0.7; k += 1;);
+          // THE GLANCE NEVER EXECUTES THE LEADER OR THE LOCK (Bryan:
+          // "that's when it should totally lock and be lenient to
+          // the owner"). A junk first note -- a pickup, a squeak --
+          // poisons the phrase anchor for EVERYONE's promise, and
+          // the toast was landing on the rightful owner right as it
+          // earned green. The flinch is for challengers only; the
+          // object winning on raw evidence keeps its evidence.
+          ob != mty_best && ob != mty_lock ? (
+            k = 0;
+            loop(mty_n[ob], mty_ev[ob * MTY_NMAX + k] *= 0.7; k += 1;);
+          );
         );
       );
       ob += 1;

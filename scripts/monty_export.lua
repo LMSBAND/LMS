@@ -146,6 +146,19 @@ local function parse_brain(raw)
           local k0 = a0 + nobj + nobj + nobj * 8 * 5   -- past auth, cexn, cex
           brain.kin = {}
           for ob = 1, nobj do brain.kin[ob] = floats[k0 + ob] or 0 end
+          if ver >= 10 then
+            local b0 = k0 + nobj
+            brain.bars = {}
+            for ob = 1, nobj do brain.bars[ob] = 0 end
+            for bar = 0, 1023 do
+              local bm, bo = 0, -1
+              for ob = 1, nobj do
+                local v = floats[b0 + bar * nobj + ob] or 0
+                if v > bm then bm = v; bo = ob end
+              end
+              if bm >= 30 then brain.bars[bo] = brain.bars[bo] + 1 end
+            end
+          end
         end
       end
     end
@@ -267,6 +280,12 @@ local function export()
                   out[#out + 1] = string.format(
                     "order memory: %d directed transitions, walked %d times\n",
                     eg.n, math.floor(eg.walked + 0.5))
+                end
+                local br = brain.bars and brain.bars[ob]
+                if br and br > 0 then
+                  out[#out + 1] = string.format(
+                    "territory: owns %d bar%s of the arrangement\n",
+                    br, br == 1 and "" or "s")
                 end
                 local kn = brain.kin and brain.kin[ob]
                 if kn and kn ~= 0 then
