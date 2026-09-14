@@ -3342,6 +3342,13 @@ slider1 < 0.5 ? (
       );
       mty_frames += 1;
 
+      // a loop wrap is a phrase boundary: the transport jumping
+      // backward ends the take as surely as silence does
+      (play_state & 1) ? (
+        beat_position < mty_lastbeat - 0.5 ? mty_contour_close();
+        mty_lastbeat = beat_position;
+      );
+
       // the noise-floor tracker: every hop's RMS, and a slow-decay
       // envelope of the loud recent past to measure quiet AGAINST --
       // quiet is relative here for the same reason the veto floor was
@@ -3410,6 +3417,11 @@ slider1 < 0.5 ? (
             ph_buf[ph_n * PH_STR + 8] = p_z;
             ph_n += 1;
             mty_ct_live();       // the phrase bet settles as it unfolds
+            // a full buffer IS a phrase end -- without this, a
+            // wall-to-wall loop filled the buffer at 64 notes and
+            // the entire payout layer (exemplars, kinship, GRIP,
+            // tail-shake) waited forever for a rest that never came
+            ph_n >= PH_MAX ? mty_contour_close();
           );
           slider15 >= 1 && slider15 < 1 + MTY_BG ? ph_armed = slider15 - 1;
         );
