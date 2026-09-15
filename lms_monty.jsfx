@@ -3832,6 +3832,23 @@ slider1 < 0.5 ? (
             );
             mty_sbest >= 0 ? mty_ev[mty_so * MTY_NMAX + mty_sbest] =
               max(mty_ev[mty_so * MTY_NMAX + mty_sbest], mty_sload / (1 - slider11));
+            // THE SPRING COOLS THE FIELD (Bryan): anticipating A is
+            // also a downward push on everyone else guessing here, so
+            // the loaded expectation isn't undercut by a spurious
+            // rival flaring up in A's window. One-shot at bar entry,
+            // scaled by how loaded A is -- and the audio recovers
+            // whoever is ACTUALLY playing, so it can't false-suppress.
+            mty_si = 0;
+            loop(MTY_NOBJ - 1,
+              (mty_si != mty_so) ? (
+                mty_sj = 0;
+                loop(mty_n[mty_si],
+                  mty_ev[mty_si * MTY_NMAX + mty_sj] *= 1 - 0.6 * mty_sload;
+                  mty_sj += 1;
+                );
+              );
+              mty_si += 1;
+            );
           );
         );
       );
