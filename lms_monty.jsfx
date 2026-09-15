@@ -2715,23 +2715,21 @@ function mty_prune(ob) local(i, cmin, cmax, nb) (
   );
 );
 
-// TIGHTEN (Bryan): press and the pattern crystallizes a notch. Two
-// moves: shrink each node's learned door (variance *= 0.5, so the
-// acceptance radius r = r_base + c*var narrows toward the strict
-// floor -- outliers that used to merge now only append as weak
-// evictable nodes), and add MASS (hits *= 1.5, so node = (node*h +
-// p)/(h+1) barely moves for a new percept -- the shape locks). Then
-// shake the current tails. Repeated presses converge to the core and
-// permanently raise the bar for new outliers.
+// TIGHTEN (Bryan, corrected -- "that's the guy playing, you can't
+// remove em"): the spread IS the performance envelope, so we do NOT
+// shrink the door (that would reject the real varied take). Instead:
+// add MASS (hits *= 1.5, so node = (node*h + p)/(h+1) barely moves --
+// the shape locks against future drift), then sweep only the TRUE
+// far junk. The tolerance the player needs is kept; only the octave-
+// error ghosts go.
 function mty_tighten(ob) local(i, nb) (
   i = 0;
   loop(mty_n[ob],
     nb = mty_nodes + (ob * MTY_NMAX + i) * MTY_STRIDE;
-    nb[7] = min(nb[7] * 1.5, 9999);
-    mty_varr[ob * MTY_NMAX + i] *= 0.5;
+    nb[7] = min(nb[7] * 1.5, 9999);   // mass: lock the shape
     i += 1;
   );
-  mty_prune(ob);
+  mty_prune(ob);                       // sweep far junk, keep the spread
 );
 
 // SLEEP (Bryan): consolidation, not rest. Wake accumulates fast and
@@ -2775,6 +2773,13 @@ function mty_sleep() local(ob, i, j, nb, jb, dx, dy, r2, h) (
               nb[5] = (nb[5] * nb[7] + jb[5] * jb[7]) / h;
               nb[6] = (nb[6] * nb[7] + jb[6] * jb[7]) / h;
               nb[7] = h;
+              // KEEP THE SPREAD AS THE DOOR (Bryan: "that's the guy
+              // playing!"): the twins ARE the performance envelope --
+              // fold them into ONE node but widen its variance to
+              // cover how far apart they were, so the tolerance the
+              // player needs survives as door width, not as node copies
+              mty_varr[ob * MTY_NMAX + i] =
+                max(mty_varr[ob * MTY_NMAX + i], abs(nb[0] - jb[0]));
             );
             mty_remove(ob, j);        // j is now a different node; recheck
           ) : j += 1;
@@ -2782,9 +2787,7 @@ function mty_sleep() local(ob, i, j, nb, jb, dx, dy, r2, h) (
         ) : 0);
         i += 1;
       );
-      // tighten survivors
-      i = 0;
-      loop(mty_n[ob], mty_varr[ob * MTY_NMAX + i] *= 0.5; i += 1;);
+      // sweep only TRUE junk (far outliers); the near spread stays
       mty_prune(ob);
     );
     ob += 1;
