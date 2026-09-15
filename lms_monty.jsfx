@@ -2693,6 +2693,25 @@ function mty_remove(ob, r) local(n, k, b, nb1, nb2) (
 // never-confirmed nodes (hits<=1) more than 6 semitones outside it
 // are removed outright. Safe any time a verdict was held -- the
 // outlier clip Bryan wanted to do by hand.
+// TIGHTEN (Bryan): press and the pattern crystallizes a notch. Two
+// moves: shrink each node's learned door (variance *= 0.5, so the
+// acceptance radius r = r_base + c*var narrows toward the strict
+// floor -- outliers that used to merge now only append as weak
+// evictable nodes), and add MASS (hits *= 1.5, so node = (node*h +
+// p)/(h+1) barely moves for a new percept -- the shape locks). Then
+// shake the current tails. Repeated presses converge to the core and
+// permanently raise the bar for new outliers.
+function mty_tighten(ob) local(i, nb) (
+  i = 0;
+  loop(mty_n[ob],
+    nb = mty_nodes + (ob * MTY_NMAX + i) * MTY_STRIDE;
+    nb[7] = min(nb[7] * 1.5, 9999);
+    mty_varr[ob * MTY_NMAX + i] *= 0.5;
+    i += 1;
+  );
+  mty_prune(ob);
+);
+
 function mty_prune(ob) local(i, cmin, cmax, nb) (
   cmin = 1000; cmax = -1000;
   i = 0;
@@ -4737,13 +4756,19 @@ loop(MTY_NOBJ,
               : gmr == MTY_BG && slider22 >= 0.5 ? "AUTO" : "LEARN");
 
   // CLR responds only while its slot is armed -- an accidental click on
-  // a resting row cannot wipe a session's object
+  // a resting row cannot wipe a session's object. TIGHTEN sits beside
+  // it: each press crystallizes the pattern a notch.
   gmon ? (
-    ui_pressed(134, gmyr, 36, 15) ? mty_clear(gmr);
-    ui_toggle(134, gmyr, 36, 15, 0);
+    ui_pressed(134, gmyr, 30, 15) ? mty_clear(gmr);
+    ui_toggle(134, gmyr, 30, 15, 0);
     gfx_r = 0.80; gfx_g = 0.45; gfx_b = 0.40;
-    gfx_x = 141; gfx_y = gmyr + 2;
+    gfx_x = 139; gfx_y = gmyr + 2;
     gfx_drawstr("CLR");
+    ui_pressed(168, gmyr, 46, 15) ? mty_tighten(gmr);
+    ui_toggle(168, gmyr, 46, 15, 0);
+    gfx_r = 0.55; gfx_g = 0.80; gfx_b = 0.60;
+    gfx_x = 172; gfx_y = gmyr + 2;
+    gfx_drawstr("TIGHTEN");
   ) :
   // FOCUS: directed attention, by the LEARN button (Bryan). Click it
   // and the machine spends the expensive look hunting for THIS object
