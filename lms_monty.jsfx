@@ -2697,6 +2697,18 @@ function mty_match_step(kmax) local(k, n, i, nb, fs, pred, tx, ty, tz,
       // votes louder, a shared node votes softer, a ghost barely at
       // all. 0 = never slept = neutral.
       mty_diag[ob * MTY_NMAX + i] > 0 ? fs *= mty_diag[ob * MTY_NMAX + i];
+      // BROKEN CLOCK (Bryan: "a stopped clock is right twice a day").
+      // A SHARED node (SLEEP marked it ambiguous, diag<0.9) agrees on
+      // pitch no matter who's playing -- worthless UNLESS it's right
+      // for a reason: the time agrees too. If such a node's IOI class
+      // contradicts what it learned, its agreement is coincidence, not
+      // evidence -- gut it. Tells (diag>=0.9, unique) are trusted and
+      // pay no clock toll. This is the earned-agreement half of the
+      // rail: hit the node, but only when you should have.
+      (slider23 > 0.3
+       && mty_diag[ob * MTY_NMAX + i] > 0 && mty_diag[ob * MTY_NMAX + i] < 0.9
+       && nb[8] != MTY_ZNONE && p_z != MTY_ZNONE
+       && abs(nb[8] - p_z) > 1.0) ? fs *= 0.35;
       mw_seed ? (
         // recalled hard: in unclaimed territory a fresh hypothesis
         // starts warm for the recently-heard -- and cools to honest
