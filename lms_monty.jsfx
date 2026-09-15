@@ -3429,7 +3429,8 @@ mty_lastn = mty_edge + MTY_NOBJ * MTY_NMAX * MTY_NMAX;  // [ob] the node
 // competent for the question -- it is gated on KNOWING the object,
 // which is exactly what the pose-blind eye didn't have.
 G_MONTY_BUS  = 200000;
-FED_NSLOT    = 8;
+FED_NSLOT    = 12;           // 8 stem drones (fixed slots 0-7) + room for
+                             // the master and other full instances to claim
 FED_SIZE     = 64;
 FED_VETOFRAC = 0.25;
 fed_last  = mty_lastn + MTY_NOBJ;     // [slot] last-seen heartbeat
