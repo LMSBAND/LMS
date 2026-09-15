@@ -2610,6 +2610,10 @@ function mty_match_step(kmax) local(k, n, i, nb, fs, pred, tx, ty, tz,
       (!mw_seed && abs(mw_dx) > 0.003
        && mty_dir[ob * MTY_NMAX + i] * (-mw_dx) < 0
        && abs(mty_dir[ob * MTY_NMAX + i]) > 0.5) ? fs *= 0.15;
+      // the diagnostic weight SLEEP baked in: a tell (unique node)
+      // votes louder, a shared node votes softer, a ghost barely at
+      // all. 0 = never slept = neutral.
+      mty_diag[ob * MTY_NMAX + i] > 0 ? fs *= mty_diag[ob * MTY_NMAX + i];
       mw_seed ? (
         // recalled hard: in unclaimed territory a fresh hypothesis
         // starts warm for the recently-heard -- and cools to honest
@@ -2732,6 +2736,7 @@ function mty_remove(ob, r) local(n, k, b, nb1, nb2) (
     mty_dir[ob * MTY_NMAX + r]  = mty_dir[ob * MTY_NMAX + n];
     mty_varr[ob * MTY_NMAX + r] = mty_varr[ob * MTY_NMAX + n];
     mty_ev[ob * MTY_NMAX + r]   = mty_ev[ob * MTY_NMAX + n];
+    mty_diag[ob * MTY_NMAX + r] = mty_diag[ob * MTY_NMAX + n];
     mty_lastn[ob] == n ? mty_lastn[ob] = r;
   );
   k = 0;
@@ -2743,6 +2748,7 @@ function mty_remove(ob, r) local(n, k, b, nb1, nb2) (
   mty_dir[ob * MTY_NMAX + n] = 0;
   mty_varr[ob * MTY_NMAX + n] = 0;
   mty_ev[ob * MTY_NMAX + n] = 0;
+  mty_diag[ob * MTY_NMAX + n] = 0;
   mty_lastn[ob] == r ? mty_lastn[ob] = -1;
   mty_n[ob] = n;
 );
@@ -2766,8 +2772,12 @@ function mty_prune(ob) local(i, cmin, cmax, nb) (
     i = mty_n[ob] - 1;
     while(i >= 0 ? (
       nb = mty_nodes + (ob * MTY_NMAX + i) * MTY_STRIDE;
+      // LABELLED, NOT RUINED (Bryan): the octave-error ghost is kept
+      // and tagged, not deleted -- diag ~0.05 mutes its vote so it
+      // can't win, but the datum survives, shown dimmed, and it's the
+      // first to go only when the cap genuinely needs the room.
       nb[7] <= 1 && (nb[0] < cmin - 6 || nb[0] > cmax + 6) ?
-        mty_remove(ob, i);
+        mty_diag[ob * MTY_NMAX + i] = 0.05;
       i -= 1; 1;
     ) : 0);
   );
@@ -2804,13 +2814,17 @@ function mty_tighten(ob) local(i, nb) (
 // The cross-object contradictions (the veto: A loses to B) stay live
 // -- they discharge at the verdict, not here; sleep settles what's
 // WITHIN a pattern.
-function mty_sleep() local(ob, i, j, nb, jb, dx, dy, r2, h) (
+function mty_sleep() local(ob, i, j, k, nb, jb, dx, dy, r2, h, rc2) (
   r2 = 2 * MTY_DEDUP; r2 *= r2;
   ob = 0;
   loop(MTY_NOBJ,
     ob != MTY_BG && mty_n[ob] > 0 ? (
       i = 0;
-      loop(mty_n[ob], mty_nodes[(ob * MTY_NMAX + i) * MTY_STRIDE + 7] *= 0.9; i += 1;);
+      loop(mty_n[ob],
+        mty_nodes[(ob * MTY_NMAX + i) * MTY_STRIDE + 7] *= 0.9;
+        mty_diag[ob * MTY_NMAX + i] = 0;   // recompute fresh each sleep
+        i += 1;
+      );
       // fold twins
       i = 0;
       loop(mty_n[ob],
@@ -2847,6 +2861,58 @@ function mty_sleep() local(ob, i, j, nb, jb, dx, dy, r2, h) (
       );
       // sweep only TRUE junk (far outliers); the near spread stays
       mty_prune(ob);
+    );
+    ob += 1;
+  );
+
+  // CONTRAST -- SLEEP is where similar graphs get told apart (Bryan:
+  // "strengthen the differences between similar graphs"). A node this
+  // object SHARES with others is ambiguous evidence; a node UNIQUE to
+  // it is the tell. Redistribute each object's voting weight toward
+  // its tells, mean-normalized so the object's own evidence is
+  // conserved -- we sharpen the boundary, we don't starve the object.
+  // "Not this but that" starts here: the tells are what let the veto
+  // point at the right graph instead of merely damping the wrong one.
+  rc2 = 1.4 * MTY_XPS; rc2 *= rc2;              // ~1.4 semitone: same node
+  ob = 0;
+  loop(MTY_NOBJ,
+    ob != MTY_BG && mty_n[ob] > 0 ? (
+      h = 0; dx = 0;                            // reuse: h=count, dx=sum
+      i = 0;
+      loop(mty_n[ob],
+        mty_diag[ob * MTY_NMAX + i] == 0.05 ? (
+          mty_ctmp[i] = -1;                     // ghost: leave muted
+        ) : (
+          nb = mty_nodes + (ob * MTY_NMAX + i) * MTY_STRIDE;
+          r2 = 0;                               // reuse: shared-with count
+          j = 0;                                // reuse: other-object idx
+          loop(MTY_NOBJ,
+            (j != ob && j != MTY_BG && mty_n[j] > 0) ? (
+              k = 0; dy = 0;                    // reuse: k=node idx, dy=found
+              loop(mty_n[j],
+                jb = mty_nodes + (j * MTY_NMAX + k) * MTY_STRIDE;
+                ((nb[0] - jb[0]) * MTY_XPS) * ((nb[0] - jb[0]) * MTY_XPS)
+                + ((nb[1] - jb[1]) * MTY_YPO) * ((nb[1] - jb[1]) * MTY_YPO)
+                  < rc2 ? dy = 1;
+                k += 1;
+              );
+              dy ? r2 += 1;
+            );
+            j += 1;
+          );
+          mty_ctmp[i] = 1 / (1 + r2);           // unique->1, shared-k->1/(1+k)
+          dx += mty_ctmp[i]; h += 1;
+        );
+        i += 1;
+      );
+      (h > 0 && dx > 0) ? (
+        r2 = h / dx;                            // reuse: normalizer, mean->1
+        i = 0;
+        loop(mty_n[ob],
+          mty_ctmp[i] >= 0 ? mty_diag[ob * MTY_NMAX + i] = mty_ctmp[i] * r2;
+          i += 1;
+        );
+      );
     );
     ob += 1;
   );
@@ -3349,6 +3415,10 @@ mty_lost = cur_sp + NSP;              // [loser*NOBJ+winner] the grudge
                                       // (who); the bar map is the where
 mty_vetoed = mty_lost + MTY_NOBJ * MTY_NOBJ;  // [ob] live fast-veto flag:
                                       // 0 none, 1 wrong-way, 2 out-of-register
+mty_diag = mty_vetoed + MTY_NOBJ;     // [ob*NMAX+node] diagnostic weight,
+                                      // set by SLEEP. 0 = neutral (read as
+                                      // 1); >1 = a tell; ~0.05 = ghost.
+mty_ctmp = mty_diag + MTY_NOBJ * MTY_NMAX;  // [NMAX] contrast scratch
 
 // Read the two leaks off the raw NAP for the current frame. Timbre is
 // harmonic-normalized (pitch-invariant); touch is the low CF energy,
@@ -4462,11 +4532,23 @@ ghas ? (
       gx >= ggx && gx < ggx + ggw && gy >= ggy && gy < ggy + ggh ? (
         gev = min(max(mty_ev[gob * MTY_NMAX + gi] * (1 - slider11), 0), 1);
         grad = 1.4 + min(sqrt(gnb[7]) * 0.5, 2.6) + 2.5 * gev;
-        mty_col(gob, (0.30 + 0.70 * gev) * gdim);
-        gfx_circle(gx, gy, grad, 1, 1);
-        gev > 0.5 && gdim > 0.5 ? (
-          mty_col(gob, 0.18);
-          gfx_circle(gx, gy, grad + 3 + 3 * gev, 1, 1);
+        gdg = mty_diag[gob * MTY_NMAX + gi];
+        (gdg > 0 && gdg < 0.1) ? (
+          // GHOST: labelled, not ruined -- a hollow muted ring, no glow
+          mty_col(gob, 0.22 * gdim);
+          gfx_circle(gx, gy, grad, 0, 1);
+        ) : (
+          mty_col(gob, (0.30 + 0.70 * gev) * gdim);
+          gfx_circle(gx, gy, grad, 1, 1);
+          // TELL: a node that sets this graph apart -- a thin bright ring
+          gdg > 1.3 && gdim > 0.5 ? (
+            mty_col(gob, 0.9);
+            gfx_circle(gx, gy, grad + 1.5, 0, 1);
+          );
+          gev > 0.5 && gdim > 0.5 ? (
+            mty_col(gob, 0.18);
+            gfx_circle(gx, gy, grad + 3 + 3 * gev, 1, 1);
+          );
         );
       );
       gi += 1;
