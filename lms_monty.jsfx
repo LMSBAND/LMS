@@ -4311,10 +4311,20 @@ ghas ? (
   );
   gfx_a = 1;
 
-  // the graphs: every stored node, glowing by its live evidence
+  // FOLLOW, DON'T READ (Bryan): the graph should GUIDE -- foreground
+  // the committed pattern, dim the rest -- not dump all of memory at
+  // once. The committed object is the LOCK (it holds for 16 notes /
+  // until the pattern breaks), so the display commits with it instead
+  // of flickering with the per-frame best.
+  gcommit = mty_lock >= 0 && mty_lock != MTY_BG ? mty_lock
+            : (mty_best >= 0 && mty_bestE > 0.30 ? mty_best : -1);
+
+  // the graphs: every stored node, glowing by its live evidence --
+  // but the committed object bright, everyone else dimmed to a hint
   gob = 0;
   loop(MTY_NOBJ,
     gn = mty_n[gob];
+    gdim = (gcommit >= 0 && gob != gcommit) ? 0.28 : 1.0;
     gi = 0;
     loop(gn,
       gnb = mty_nodes + (gob * MTY_NMAX + gi) * MTY_STRIDE;
@@ -4322,13 +4332,10 @@ ghas ? (
       gy = ggy + (ggp1 - gnb[1]) * ggh / (ggp1 - ggp0);
       gx >= ggx && gx < ggx + ggw && gy >= ggy && gy < ggy + ggh ? (
         gev = min(max(mty_ev[gob * MTY_NMAX + gi] * (1 - slider11), 0), 1);
-        // base radius by GROOVE DEPTH (hits), so a worn node is
-        // visibly fatter than a fresh one -- you watch it wear in;
-        // live evidence adds the glow on top
         grad = 1.4 + min(sqrt(gnb[7]) * 0.5, 2.6) + 2.5 * gev;
-        mty_col(gob, 0.30 + 0.70 * gev);
+        mty_col(gob, (0.30 + 0.70 * gev) * gdim);
         gfx_circle(gx, gy, grad, 1, 1);
-        gev > 0.5 ? (
+        gev > 0.5 && gdim > 0.5 ? (
           mty_col(gob, 0.18);
           gfx_circle(gx, gy, grad + 3 + 3 * gev, 1, 1);
         );
@@ -4339,13 +4346,30 @@ ghas ? (
   );
   gfx_a = 1;
 
+  // THE PLAYHEAD: where in the committed pattern we are now, walking
+  // the graph as the notes come -- the guide made visible. A bold
+  // ring on the current node, plus a fading trail of where it just
+  // was, so you SEE it tracking the pattern, not just storing it.
+  gcommit >= 0 && mty_Epos[gcommit] >= 0
+    && mty_Epos[gcommit] < mty_n[gcommit] ? (
+    gnb = mty_nodes + (gcommit * MTY_NMAX + mty_Epos[gcommit]) * MTY_STRIDE;
+    gx = ggx + (gnb[0] - ggm0) * ggw / (ggm1 - ggm0);
+    gy = ggy + (ggp1 - gnb[1]) * ggh / (ggp1 - ggp0);
+    gx >= ggx && gx < ggx + ggw && gy >= ggy && gy < ggy + ggh ? (
+      mty_col(gcommit, 1);
+      gfx_circle(gx, gy, 8, 0, 1);
+      gfx_circle(gx, gy, 9, 0, 1);
+      gfx_a = 0.5; gfx_circle(gx, gy, 6, 1, 1); gfx_a = 1;
+    );
+  );
+
   // ---- THE ARROWS ----
   // The best object's learned transitions drawn faint, and THE arrow
   // drawn bright: from the node the evidence says we are on, along
   // its most-walked outgoing edge, to the note the object expects
   // next -- what AND when, read off the order memory and the
   // successor's stored interval. Monty's prediction, visible.
-  gao = mty_best >= 0 && mty_bestE > 0.30 && !mty_bgwin ? mty_best : -1;
+  gao = !mty_bgwin ? gcommit : -1;   // follow the committed pattern
   gao >= 0 && mty_n[gao] > 1 ? (
     mty_col(gao, 0.13);
     gi = 0;
