@@ -1,94 +1,102 @@
 desc:MONTY STEM -- a cheap drone that tells the master "my guy is here"
-// One per instrument track, soloed on its own stem. No cochlea, no SAI,
-// no recognizer -- a soloed instrument is trivially present when it
-// plays, so this just follows its envelope and a rough pitch and
-// publishes to the SAME federation bus the full Monty reads:
-//   "object K present, this pitch, now" / "my guy is not here."
-// The master instance (the only full brain, the only GUI) eats these as
-// supervision and shows the whole octopus. Eight of these cost less than
-// one cochlea. Contract: SLOT index == object name, shared with
-// lms_monty.jsfx (G_MONTY_BUS 200000, FED_SIZE 64).
+// One per instrument track, no cochlea, no SAI, no recognizer. It just
+// answers "is my guy playing, and what note" and publishes that to the
+// same federation bus the full Monty reads (G_MONTY_BUS 200000, FED_SIZE
+// 64; slot index == object name). Eight of these cost less than one
+// cochlea. The master (the only full brain, the only GUI) eats them as
+// supervision and shows the whole octopus.
+//
+// PRESENCE, two ways:
+//   MIDI  (default, for synths): present == a note is held. Exact, no
+//         tuning, and the MIDI note IS the pitch. Put this ABOVE the
+//         instrument in the FX chain so it sees the notes; it passes
+//         them through untouched. A synth never goes truly silent, so
+//         audio level lies -- the held-note count never does.
+//   AUDIO (for real recorded stems): envelope over a learned floor.
 
 slider1:1<1,8,1>I am object # (which instrument, shared name)
-slider2:3.0<1.5,8,0.1>Present when this far over the noise floor
-slider3:0<0,1,1{listening,frozen (hold learned floor)}>Floor
+slider2:0<0,1,1{MIDI notes (synths -- put me ABOVE the instrument),Audio envelope (recorded stems)}>Presence from
+slider3:3.0<1.5,8,0.1>Audio mode: present this far over the noise floor
 
 @init
 G_MONTY_BUS = 200000;
 FED_SIZE    = 64;
-env    = 0;               // fast peak envelope
-floor  = 0.0001;          // learned noise floor (leaky min)
-hb     = 0;               // my heartbeat
-zc     = 0;               // zero-crossing accumulator
-nsamp  = 0;
-last_s = 0;
-pubpm  = -999;
+hb      = 0;
+active  = 0;              // held MIDI notes
+lastnote = -999;
+env     = 0;
+floor   = 0.0001;
+last_s  = 0;
 present = 0;
-conf   = 0;
-myobj  = 0;               // set from slider1; default object 1 (slot 0)
+conf    = 0;
+pubpm   = -999;
+myobj   = 0;
 
 @slider
 myobj = min(max(floor(slider1 + 0.5), 1), 8) - 1;   // 0-based slot
 
-@sample
-s = (spl0 + spl1) * 0.5;
-a = abs(s);
-// fast peak envelope, slow release
-a > env ? env = a : env = env * 0.9995;
-// noise floor: leaks UP slowly toward quiet, snaps only a touch --
-// learns the silence between notes; frozen holds it
-slider3 < 0.5 ? (
-  a < floor ? floor = floor * 0.9 + a * 0.1
-            : floor = floor * 0.99995 + a * 0.00005;
-  floor = max(floor, 0.0000001);
-);
-// zero crossings for a crude monophonic pitch (soloed -> clean enough)
-(s > 0) != (last_s > 0) ? zc += 1;
-last_s = s;
-nsamp += 1;
-
 @block
-// presence: envelope clear of the learned floor
-conf = floor > 0 ? min(max((env / floor - slider2) / slider2, 0), 1) : 0;
-present = conf > 0.02;
-// crude pitch from zero-crossing rate over the block (freq ~ zc/2 per sec)
-nsamp > 0 ? (
-  freq = (zc * 0.5) * srate / nsamp;
-  (present && freq > 40 && freq < 5000) ?
-    pubpm = 69 + 12 * log(freq / 440) / log(2)
-  : pubpm = present ? pubpm : -999;   // hold last pitch while present
+// ---- MIDI presence: count held notes, pass everything through ----
+slider2 < 0.5 ? (
+  while (midirecv(mofs, m1, m2, m3)) (
+    st = m1 & 0xF0;
+    (st == 0x90 && m3 > 0) ? (active += 1; lastnote = m2; velo = m3;) :
+    (st == 0x80 || (st == 0x90 && m3 == 0)) ? (active = max(active - 1, 0);) :
+    (st == 0xB0 && m2 == 123) ? active = 0;   // all-notes-off
+    midisend(mofs, m1, m2, m3);               // hand the note to the synth
+  );
+  present = active > 0;
+  present ? (pubpm = lastnote; conf = 1;) : conf = 0;
+) : (
+  // ---- audio envelope presence ----
+  conf = floor > 0 ? min(max((env / floor - slider3) / slider3, 0), 1) : 0;
+  present = conf > 0.02;
+  present ? pubpm = pubpm : pubpm = -999;
 );
-zc = 0; nsamp = 0;
 
-// publish to my object's slot on the bus, in the full Monty's layout
+// ---- publish to my object's slot, in the full Monty's layout ----
 sb = G_MONTY_BUS + myobj * FED_SIZE;
 hb += 1;
 gmem[sb]      = hb;                    // heartbeat (freshness)
 gmem[sb + 2]  = present ? myobj : -1;  // the object I name (or none)
 gmem[sb + 3]  = present ? conf : 0;    // bestE == my confidence
-gmem[sb + 4]  = 0;                     // secE
-gmem[sb + 5]  = 0;                     // bgwin
-gmem[sb + 25] = present ? pubpm : -999;      // WHERE (pitch)
-gmem[sb + 26] = present ? (pubpm - 21) / 12 + 8 : 0;  // rough place (octave)
+gmem[sb + 4]  = 0;
+gmem[sb + 5]  = 0;
+gmem[sb + 25] = present ? pubpm : -999;                    // WHERE (pitch)
+gmem[sb + 26] = present ? (pubpm - 21) / 12 + 8 : 0;       // rough place
 gmem[sb + 27] = present ? conf : 0;    // label strength
 
-@gfx 220 90
-gfx_clear = 0.09 * 255 + 0.09 * 255 * 256 + 0.12 * 255 * 65536;
+@sample
+// audio-mode envelope + floor (only used when slider2 == audio)
+slider2 >= 0.5 ? (
+  s = (spl0 + spl1) * 0.5;
+  a = abs(s);
+  a > env ? env = a : env = env * 0.9995;
+  a < floor ? floor = floor * 0.9 + a * 0.1
+            : floor = floor * 0.99995 + a * 0.00005;
+  floor = max(floor, 0.0000001);
+);
+
+@gfx 240 96
+gfx_clear = 23 + 23 * 256 + 30 * 65536;
 gfx_setfont(1, "Arial", 16);
 gfx_x = 12; gfx_y = 10;
 gfx_r = 0.7; gfx_g = 0.72; gfx_b = 0.78;
 gfx_drawstr("STEM -> object ");
 gfx_drawnumber(myobj + 1, 0);
+gfx_drawstr(slider2 < 0.5 ? "   (MIDI)" : "   (audio)");
 
-gfx_x = 12; gfx_y = 38;
-present ? (gfx_r = 0.30; gfx_g = 0.90; gfx_b = 0.45;
-           gfx_drawstr("MY GUY IS HERE"); )
-        : (gfx_r = 0.55; gfx_g = 0.57; gfx_b = 0.60;
-           gfx_drawstr("not here"); );
+gfx_x = 12; gfx_y = 40;
+present ? (
+  gfx_r = 0.30; gfx_g = 0.90; gfx_b = 0.45;
+  gfx_drawstr("MY GUY IS HERE");
+  pubpm > -900 ? (gfx_x = 150; gfx_drawstr("note "); gfx_drawnumber(pubpm, 0););
+) : (
+  gfx_r = 0.55; gfx_g = 0.57; gfx_b = 0.60;
+  gfx_drawstr("not here");
+);
 
-// a confidence bar
-gfx_x = 12; gfx_y = 62;
 gfx_r = 0.2; gfx_g = 0.2; gfx_b = 0.24;
-gfx_rect(12, 62, 196, 12);
+gfx_rect(12, 66, 216, 12);
 present ? (gfx_r = 0.20; gfx_g = 0.62; gfx_b = 0.38;
-           gfx_rect(12, 62, 196 * conf, 12); );
+           gfx_rect(12, 66, 216 * conf, 12); );
