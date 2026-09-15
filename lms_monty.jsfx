@@ -3705,6 +3705,34 @@ function mty_presD(ob) (
   max(mty_presE(ob) - MTY_CM * mty_cmode, 0);
 );
 
+// THE COMPETENT WITNESS (Bryan: "the channels can tell, they aren't
+// telling the brain -- remember 'not me'"). The stem drone on object
+// ob's slot watches that instrument directly, so its word is
+// authoritative: +1 it says present, -1 it says NOT here (the veto),
+// 0 no live drone. A drone stays alive (heartbeating) even while its
+// guy rests, and then publishes best = -1 -- competent absence, the
+// thing the master's stale mix-signature can't see on its own.
+function mty_witness(ob) local(sb) (
+  sb = G_MONTY_BUS + ob * FED_SIZE;
+  (gmem[sb] > 0 && mty_frames - fed_stamp[ob] < 1.5 * srate / sai_hop) ?
+    (gmem[sb + 2] == ob ? 1 : -1)
+  : 0;
+);
+
+// The presence the display trusts. Supervised: a live drone is the
+// authority for its own object -- present rides its confidence, absent
+// is a hard veto (dark, no matter what the mix-signature lingers at);
+// objects with no drone fall back to the mix. Unsupervised: the master
+// stands alone on its own common-mode-rejected recognition.
+function mty_presDisp(ob) local(w, sb) (
+  slider28 >= 0.5 ? (
+    w = mty_witness(ob);
+    w > 0 ? (sb = G_MONTY_BUS + ob * FED_SIZE; max(gmem[sb + 3], mty_presD(ob)))
+    : w < 0 ? 0
+    : mty_presD(ob);
+  ) : mty_presD(ob);
+);
+
 
 
 
@@ -4798,7 +4826,7 @@ ghas ? (
     // ENSEMBLE: every present object stays bright (each is its own
     // detector); SOLO dims all but the one committed object.
     gdim = slider27 >= 0.5 ?
-             (gob == MTY_BG || mty_presD(gob) > MTY_PRES ? 1.0 : 0.28)
+             (gob == MTY_BG || mty_presDisp(gob) > MTY_PRES ? 1.0 : 0.28)
            : (gcommit >= 0 && gob != gcommit ? 0.28 : 1.0);
     gi = 0;
     loop(gn,
@@ -5129,7 +5157,7 @@ slider27 >= 0.5 ? (
   gfx_drawstr("MONTY   HEARING: ");
   gens = 0; gmr2 = 0;
   loop(MTY_NOBJ - 1,
-    (mty_n[gmr2] > 0 || mty_timbn[gmr2] > 2) && mty_presD(gmr2) > MTY_PRES ? (
+    (mty_n[gmr2] > 0 || mty_timbn[gmr2] > 2) && mty_presDisp(gmr2) > MTY_PRES ? (
       gens > 0 ? gfx_drawstr("  ");
       gfx_drawnumber(gmr2 + 1, 0);
       gens += 1;
@@ -5402,7 +5430,7 @@ loop(MTY_NOBJ,
   // the evidence bar. SOLO shows melody evidence; ENSEMBLE shows the
   // object's PRESENCE by any cue (melody OR its own senses), so a
   // sense-detected instrument fills its bar even with no tracked note.
-  gme = slider27 >= 0.5 ? min(max(mty_presE(gmr), 0), 1)
+  gme = slider27 >= 0.5 ? min(max(mty_presDisp(gmr), 0), 1)
                         : min(max(mty_E[gmr] * (1 - slider11), 0), 1);
   gmbw = gfx_w - 196 - 60;
   ui_fill(184, gmyr + 2, gmbw, 11, 0.10, 0.10, 0.13);
@@ -5411,7 +5439,7 @@ loop(MTY_NOBJ,
     // riding high), but it only goes GREEN when the common-mode-rejected
     // presence clears -- i.e. the object stands out from the crowd.
     // SOLO: only the single winner is green.
-    (slider27 >= 0.5 ? mty_presD(gmr) > MTY_PRES
+    (slider27 >= 0.5 ? mty_presDisp(gmr) > MTY_PRES
                      : (gmr == mty_best && mty_bestE > 0.30)) ?
       ui_fill(184, gmyr + 2, gmbw * gme, 11, 0.20, 0.62, 0.38)
     : ui_fill(184, gmyr + 2, gmbw * gme, 11, 0.24, 0.42, 0.58);
