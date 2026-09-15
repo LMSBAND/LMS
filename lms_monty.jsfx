@@ -2280,8 +2280,6 @@ function mty_pred_check() local(ob, pos, j, nb, hasedge, hitj, d) (
               + abs(p_m - mty_nodes[(ob * MTY_NMAX + hitj)
                                     * MTY_STRIDE]) * 0.1;
             mty_pvs[ob] = 0;
-            !mty_home(ob) && (play_state & 1) && mty_occ[ob * 3] > 0 ?
-              mty_cmc[ob] += 60;
           ) : (
             // death takes two here as well -- and the LOCK gets
             // three: leniency to the owner of the pattern, so a
@@ -2455,8 +2453,7 @@ function mty_verdict() local(ob, e) (
       // lights on TIMBRE alone -- and agreement among them is the
       // strongest signal of all. Noisy-OR: 1 - product of doubts, so
       // one strong witness suffices and several compound.
-      e = max(mty_E[ob] * (1 - slider11), mty_v2[ob]);
-      e = 1 - (1 - e) * (1 - 0.85 * mty_Etm[ob]) * (1 - 0.6 * mty_Etc[ob]) * (1 - 0.8 * mty_Esp[ob]);
+      e = mty_E[ob] * (1 - slider11);   // barebones: raw melody evidence
       e > mty_bestE ? (
         mty_secE = mty_bestE; mty_sec = mty_best;
         mty_bestE = e; mty_best = ob;
@@ -2477,15 +2474,6 @@ function mty_verdict() local(ob, e) (
   // something new"). Half a second of confident hearing promotes an
   // object to most-recent; the previous holder slides to second.
   // Session-transient on purpose -- priming is a mood, not a fact.
-  mty_best >= 0 && !mty_bgwin && mty_bestE > 0.35 ? (
-    mty_best == mty_reccand ? mty_recrun += 1
-                            : (mty_reccand = mty_best; mty_recrun = 1);
-    mty_recrun == 40 && mty_best != mty_rec1 ? (
-      mty_rec2 = mty_rec1;
-      mty_rec1 = mty_best;
-    );
-  ) : (mty_recrun = 0; mty_reccand = -1;);
-
   // THE LOCK (Bryan: "the last working pattern... it should be hard
   // to knock it off the path"): whichever object holds a verdict IS
   // the working hypothesis, and keeps that status for SIXTEEN PROVEN
@@ -2510,76 +2498,11 @@ function mty_verdict() local(ob, e) (
     mty_lock >= 0 && mty_notec - mty_lockn > 16 ? mty_lock = -1;
   );
 
-  // CHANGE OF MIND (Bryan's rule 3), made CUMULATIVE (Bryan,
-  // 2026-09-13, second pass): the first version demanded one unbroken
-  // 2-second clear win and reset to zero on any dip -- so five
-  // correct minority reports at the same spot left no trace, and the
-  // one with the pattern was crushed by the one with the territory,
-  // over and over. Now challenges INTEGRATE: every frame the away
-  // object wins raw (0.35 floor, 1.15x margin -- winning, not
-  // crushing) adds credit; interruptions decay it over ~a minute
-  // instead of erasing it; four accumulated seconds -- across takes
-  // -- annexes. Territory has to defend itself against a challenger
-  // that remembers losing.
-  (play_state & 1) && mty_best >= 0 && !mty_bgwin
-    && mty_bestE > 0.35 && mty_occ[mty_best * 3] > 0
-    && !mty_home(mty_best)
-    && (mty_sec < 0 || mty_bestE > 1.15 * mty_secE) ? (
-    mty_cmc[mty_best] += 1;
-    mty_cm_acc = mty_best;
-    // every frame the away object wins raw, the home residents it is
-    // beating get a little shyer
-    ob = 0;
-    loop(MTY_NOBJ - 1,
-      ob != mty_best && mty_home(ob) ? mty_auth[ob] *= 0.999;
-      ob += 1;
-    );
-    mty_cmc[mty_best] >= floor(4 * srate / sai_hop) ? (
-      beat_position < mty_occ[mty_best * 3 + 1]
-        ? mty_occ[mty_best * 3 + 1] = beat_position;
-      beat_position > mty_occ[mty_best * 3 + 2]
-        ? mty_occ[mty_best * 3 + 2] = beat_position;
-      mty_occ[mty_best * 3] += 1;
-      mty_cm_note = mty_frames;
-      mty_cm_who = mty_best;
-      mty_cmc[mty_best] = 0;
-      // losing your territory in public is humbling: the displaced
-      // residents take the big hit
-      ob = 0;
-      loop(MTY_NOBJ - 1,
-        ob != mty_best && mty_home(ob) ? mty_auth[ob] *= 0.6;
-        ob += 1;
-      );
-    );
-  );
-  // every ledger not argued this frame fades on its own slow clock
-  ob = 0;
-  loop(MTY_NOBJ,
-    ob != mty_cm_acc ? mty_cmc[ob] *= 0.9995;
-    ob += 1;
-  );
-  mty_cm_acc = -1;
-  // holding your own ground rebuilds authority, slowly -- trust is
-  // spent in seconds and earned back in minutes
-  mty_best >= 0 && mty_home(mty_best) && mty_bestE > 0.35 ? (
-    mty_auth[mty_best] += (1 - mty_auth[mty_best]) * 0.0005;
-  );
-
-  // BEING CARRIED COSTS. Field-found dead zone (Bryan, staring at the
-  // meters: "repeated obvious winning of the correct sense, and the
-  // report says it's overruled"): the erosion above only ticks past
-  // the 1.15x challenge margin, but home rule promotes the resident
-  // in the near-tie band BELOW it -- so the exact frames where the
-  // map carries the resident cost nothing, and authority hovered at
-  // 77% forever. Now every frame the raw leader is away and the
-  // runner-up resident would be promoted over it, the resident pays
-  // for the ride. Four seconds of being carried spends it all.
-  mty_best >= 0 && mty_sec >= 0 && !mty_bgwin
-    && mty_secE > 0.75 * mty_bestE
-    && !mty_home(mty_best) && mty_home(mty_sec)
-    && mty_auth[mty_sec] > 0.5 ? (
-    mty_auth[mty_sec] *= 0.998;
-  );
+  // (the territorial society -- change-of-mind, challenge ledgers,
+  // authority erosion, being-carried costs -- was removed in the
+  // barebones strip: it oscillated forever, a challenge climbing to
+  // 99% while home rule handed the verdict back, over and over. The
+  // verdict is now raw evidence; SPACE breaks ties; nothing anneals.)
 );
 
 function mty_match_step(kmax) local(k, n, i, nb, fs, pred, tx, ty, tz,
@@ -2638,13 +2561,7 @@ function mty_match_step(kmax) local(k, n, i, nb, fs, pred, tx, ty, tz,
         // evidence still flows, so a truly better rival breaks
         // through while a failing lock collapses under its own
         // bets -- and the lock's death releases the field.
-        // ...but only while the lock is actively winning (mw_lockhot):
-        // a stale lock coasting into new territory must not suppress
-        // the pattern that is actually playing there. This was the
-        // other half of "grabs then loses it" -- the new pattern was
-        // cooled as a rival to a ghost.
-        mw_nm && mw_lockhot && ob != mty_lock && ob != MTY_BG ?
-          ev = min(ev, fs * 0.7);
+        // (suppression removed in the strip)
       ) : (
         // hypothesis: the sound is at node i now, so one displacement
         // ago it was at loc(i) - d -- the best old evidence within R
@@ -4692,47 +4609,10 @@ mty_bgwin ? (
 ) :
 mty_best >= 0 && mty_bestE > 0.30 ? (
   mty_secE > 0.75 * mty_bestE && mty_sec >= 0 ? (
-    // the TORN zone -- but place gets its vote here (Bryan's rule 1):
-    // if exactly one contender is standing on its own learned bars,
-    // the resident takes it and the challenger is overruled. The raw
-    // race stays visible in the bars below; the prior broke a tie, it
-    // did not win a race.
-    // authority gates the tie-break: a resident that keeps losing at
-    // home stops being defended by the map
-    gmhb = mty_home(mty_best) && mty_auth[mty_best] > 0.5;
-    gmhs = mty_home(mty_sec) && mty_auth[mty_sec] > 0.5;
-    gmhb && !gmhs ? (
-      gfx_r = 0.35; gfx_g = 0.95; gfx_b = 0.55;
-      gfx_drawstr("MONTY   HEARING  OBJECT ");
-      gfx_drawnumber(mty_best + 1, 0);
-      gfx_r = 0.50; gfx_g = 0.54; gfx_b = 0.58;
-      gfx_drawstr("   home rule -- obj ");
-      gfx_drawnumber(mty_sec + 1, 0);
-      gfx_drawstr(" overruled on the resident's bars");
-    ) : gmhs && !gmhb ? (
-      gfx_r = 0.35; gfx_g = 0.95; gfx_b = 0.55;
-      gfx_drawstr("MONTY   HEARING  OBJECT ");
-      gfx_drawnumber(mty_sec + 1, 0);
-      gfx_r = 0.50; gfx_g = 0.54; gfx_b = 0.58;
-      gfx_drawstr("   home rule -- obj ");
-      gfx_drawnumber(mty_best + 1, 0);
-      gfx_drawstr(" led raw but is far from home");
-    ) :
-    // recency breaks unclaimed-ground ties: in territory nobody owns,
-    // the last thing heard holds hardest -- priming as a tie-break
-    (mw_nm && (mty_best == mty_rec1 || mty_sec == mty_rec1)) ? (
-      gfx_r = 0.35; gfx_g = 0.95; gfx_b = 0.55;
-      gfx_drawstr("MONTY   HEARING  OBJECT ");
-      gfx_drawnumber(mty_rec1 + 1, 0);
-      gfx_r = 0.50; gfx_g = 0.54; gfx_b = 0.58;
-      gfx_drawstr("   recency -- the last thing heard holds");
-    ) :
-    // SPACE BREAKS THE TIE (Bryan: "tie should go to the correct
-    // current stereo image"). When shape and color can't separate two
-    // contenders, the one whose learned pan matches what is playing
-    // RIGHT NOW wins -- the mixer encoded that separation on purpose,
-    // so it is the least ambiguous vote in the room. Highest-priority
-    // tie-break after home, because space is the champion separator.
+    // TORN -- and SPACE is the only tie-break left after the strip
+    // (Bryan: "tie should go to the correct current stereo image").
+    // The one whose learned pan matches what's playing now wins; the
+    // mixer encoded that separation on purpose. Otherwise, honest TORN.
     (abs(mty_Esp[mty_best] - mty_Esp[mty_sec]) > 0.2) ? (
       gfx_r = 0.35; gfx_g = 0.95; gfx_b = 0.55;
       gfx_drawstr("MONTY   HEARING  OBJECT ");
@@ -4740,18 +4620,6 @@ mty_best >= 0 && mty_bestE > 0.30 ? (
                       ? mty_best : mty_sec) + 1, 0);
       gfx_r = 0.60; gfx_g = 0.85; gfx_b = 0.45;
       gfx_drawstr("   stereo image -- it's where it should be");
-    ) :
-    // the glance breaks what the map couldn't: a recent phrase whose
-    // contour clearly favors one contender. Witness, not filter --
-    // this reorders a near-tie, it never overrides a clear raw win.
-    (mty_frames - mty_ct_at < 500
-     && abs(mty_ctc[mty_best] - mty_ctc[mty_sec]) > 0.25) ? (
-      gfx_r = 0.35; gfx_g = 0.95; gfx_b = 0.55;
-      gfx_drawstr("MONTY   HEARING  OBJECT ");
-      gfx_drawnumber((mty_ctc[mty_best] > mty_ctc[mty_sec]
-                      ? mty_best : mty_sec) + 1, 0);
-      gfx_r = 0.40; gfx_g = 0.85; gfx_b = 0.95;
-      gfx_drawstr("   contour rule -- the shape says so");
     ) : (
       gfx_r = 1.0; gfx_g = 0.72; gfx_b = 0.30;
       gfx_drawstr("MONTY   TORN between ");
@@ -4798,32 +4666,6 @@ mty_best >= 0 && mty_bestE > 0.30 ? (
   gfx_drawstr(gmarm >= 1 ? "MONTY   learning..." : "MONTY   listening...");
 );
 
-// the change-of-mind banner: an object just annexed a new place
-mty_cm_note > 0 && mty_frames - mty_cm_note < 300 ? (
-  gfx_r = 1.0; gfx_g = 0.72; gfx_b = 0.30;
-  gfx_drawstr("    CHANGE OF MIND: obj ");
-  gfx_drawnumber(mty_cm_who + 1, 0);
-  gfx_drawstr(" lives here too now");
-) :
-// ...and the fight on the way there: the loudest of the per-object
-// challenge ledgers, so a minority report building its case is
-// visible building it -- and a second case doesn't zero the first
-(
-  gmcb = -1; gmcv = 30;
-  gmr2 = 0;
-  loop(MTY_NOBJ,
-    mty_cmc[gmr2] > gmcv ? (gmcv = mty_cmc[gmr2]; gmcb = gmr2;);
-    gmr2 += 1;
-  );
-  gmcb >= 0 ? (
-    gfx_r = 0.85; gfx_g = 0.60; gfx_b = 0.28;
-    gfx_drawstr("    challenge: obj ");
-    gfx_drawnumber(gmcb + 1, 0);
-    gfx_drawstr(" claiming ground, ");
-    gfx_drawnumber(min(100 * gmcv / floor(4 * srate / sai_hop), 99), 0);
-    gfx_drawstr("%");
-  );
-);
 
 // a completed pattern just absorbed its path
 mty_grip_note > 0 && mty_frames - mty_grip_note < 300 ? (
@@ -5052,10 +4894,7 @@ loop(MTY_NOBJ,
     gfx_drawnumber(gme * 100, 0);
     // a shy object says so: authority below half shows next to the
     // evidence, so a bar propped up by nothing reads that way
-    gmr != MTY_BG && mty_auth[gmr] < 0.5 ? (
-      gfx_r = 0.85; gfx_g = 0.50; gfx_b = 0.30;
-      gfx_drawstr("  shy");
-    );
+
     // FOUND BUT NOT VOTING: a second ridge covers this object's
     // register (found) but doesn't sound like it (not voting) --
     // matched, backseat, along for the ride. The register is
