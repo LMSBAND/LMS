@@ -458,6 +458,11 @@ MTY_SAG    = 0.35;           // vote runs off a shared rail: each object
                              // sags by how hard the OTHERS draw, so the
                              // leader browns out the field (divisive
                              // normalization / cortical gain pool). 0 = off
+MTY_CM     = 0.85;           // ENSEMBLE common-mode rejection: subtract
+                             // this much of the shared presence floor, so
+                             // an object lights only when it stands OUT of
+                             // the crowd, not when it rides shared cues.
+MTY_PRES   = 0.12;           // ensemble presence threshold (post-rejection)
 MTY_R      = 0.008;          // displacement match radius, m (x tol scale).
                              // MEASURED, not guessed: at 0.015 (~1.8
                              // semitones of x) an off-by-a-semitone path
@@ -3680,6 +3685,17 @@ function mty_presE(ob) (
       max(mty_Etc[ob], mty_Esp[ob]));
 );
 
+// COMMON-MODE REJECTION (Bryan: "kick and snare and vocals contributing
+// to one another's presence... a threshold thing"). Shared cues (center
+// pan, broadband timbre, low touch) lift every object at once, so a bare
+// threshold can't separate them. Subtract the crowd floor (mty_cmode,
+// the mean presence this frame) like a differential amp: what everyone
+// shares cancels, and an object clears the bar ONLY when it stands out.
+// If they're genuinely indistinguishable, they all go dark -- honest.
+function mty_presD(ob) (
+  max(mty_presE(ob) - MTY_CM * mty_cmode, 0);
+);
+
 
 
 
@@ -4057,6 +4073,15 @@ slider1 < 0.5 ? (
       // the timbre and touch experts read the raw and vote
       mty_sense_now();
       mty_sense_match();
+      // the common-mode presence floor this frame: the mean presence
+      // every object is riding, to be rejected in ensemble so only
+      // standouts light (differential, not absolute).
+      mty_cmode = 0; mty_cmn = 0; mty_i = 0;
+      loop(MTY_NOBJ - 1,
+        mty_n[mty_i] > 0 ? (mty_cmode += mty_presE(mty_i); mty_cmn += 1;);
+        mty_i += 1;
+      );
+      mty_cmn > 0 ? mty_cmode /= mty_cmn;
 
       // a loop wrap is a phrase boundary: the transport jumping
       // backward ends the take as surely as silence does
@@ -4716,7 +4741,7 @@ ghas ? (
     // ENSEMBLE: every present object stays bright (each is its own
     // detector); SOLO dims all but the one committed object.
     gdim = slider27 >= 0.5 ?
-             (gob == MTY_BG || mty_presE(gob) > 0.40 ? 1.0 : 0.28)
+             (gob == MTY_BG || mty_presD(gob) > MTY_PRES ? 1.0 : 0.28)
            : (gcommit >= 0 && gob != gcommit ? 0.28 : 1.0);
     gi = 0;
     loop(gn,
@@ -5047,7 +5072,7 @@ slider27 >= 0.5 ? (
   gfx_drawstr("MONTY   HEARING: ");
   gens = 0; gmr2 = 0;
   loop(MTY_NOBJ - 1,
-    mty_n[gmr2] > 0 && mty_presE(gmr2) > 0.40 ? (
+    mty_n[gmr2] > 0 && mty_presD(gmr2) > MTY_PRES ? (
       gens > 0 ? gfx_drawstr("  ");
       gfx_drawnumber(gmr2 + 1, 0);
       gens += 1;
@@ -5325,9 +5350,12 @@ loop(MTY_NOBJ,
   gmbw = gfx_w - 196 - 60;
   ui_fill(184, gmyr + 2, gmbw, 11, 0.10, 0.10, 0.13);
   gme > 0 && mty_n[gmr] > 0 ? (
-    // ENSEMBLE: every present object lights green on its own. SOLO:
-    // only the single winner is green.
-    (slider27 >= 0.5 ? gme > 0.40 : (gmr == mty_best && mty_bestE > 0.30)) ?
+    // ENSEMBLE: the bar shows raw presence (so you SEE the common-mode
+    // riding high), but it only goes GREEN when the common-mode-rejected
+    // presence clears -- i.e. the object stands out from the crowd.
+    // SOLO: only the single winner is green.
+    (slider27 >= 0.5 ? mty_presD(gmr) > MTY_PRES
+                     : (gmr == mty_best && mty_bestE > 0.30)) ?
       ui_fill(184, gmyr + 2, gmbw * gme, 11, 0.20, 0.62, 0.38)
     : ui_fill(184, gmyr + 2, gmbw * gme, 11, 0.24, 0.42, 0.58);
   );
