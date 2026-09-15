@@ -310,6 +310,13 @@ slider25:0<0,1,0.05>Order weight (0 = unordered cloud, 1 = strict sequence)
 // stem, then attend to that slot in the full mix. 0 = off, hear
 // everything.
 slider26:0<0,9,1>Attend to slot (0 = off; listen FOR that object)
+// ENSEMBLE MODE (Bryan: "you're all there, just shout it out"). A mix
+// is polyphonic -- so stop collapsing to one verdict. Each object is
+// its own detector on its own rail; light every one whose pattern is
+// present, in parallel, with the single-winner machinery (sag, lock,
+// grudge, redirect) switched OFF. SOLO = classifier ("what's the
+// lead"); ENSEMBLE = the whole chord ("who's all in this mix").
+slider27:0<0,1,1{Solo verdict (one winner),Ensemble (all present)}>Recognition mode
 
 // (contrast object retired in the cleanup -- it was a workaround from
 // before the second ear; space separates instruments now.)
@@ -2336,7 +2343,10 @@ function mty_dir_veto(move)
   // landing on each one's current bet so its NEXT note starts warm.
   // The wrong note doesn't just kill the wrong guess, it primes the
   // right one -- "obviously incorrect prepares for obviously correct."
-  freed > 0 ? (
+  // ENSEMBLE: no redirect. A wrong note for object A says nothing about
+  // B -- each detector stands alone; the per-object veto above still
+  // fires (honest absence), but the freed energy is not handed to rivals.
+  freed > 0 && slider27 < 0.5 ? (
     ob = 0;
     loop(MTY_NOBJ - 1,
       (mty_vetoed[ob] == 0 && mty_n[ob] > 0
@@ -2605,12 +2615,16 @@ function mty_verdict() local(ob, e, prov, provE, prov2, provE2, pool) (
   loop(MTY_NOBJ - 1,                       // the room ranks separately
     mty_n[ob] > 0 ? (
       e = mty_E[ob] * (1 - slider11);   // raw melody evidence
-      mty_vbar >= 0 && ob != mty_vbar ?
-        e *= 1 - min(mty_lost[ob * MTY_NOBJ + mty_vbar], 0.75);
-      // sag: divided by the rest of the pool's draw (this object's own
-      // draw excluded, so it can't sag itself)
-      MTY_SAG > 0 ?
-        e = e / (1 + MTY_SAG * max(pool - mty_E[ob] * (1 - slider11), 0));
+      // ENSEMBLE MODE: no competition. Each object is its own detector,
+      // so the grudge (A-loses-to-B) and the sag (leader browns out the
+      // field) are OFF -- everyone reports on their own rail.
+      slider27 < 0.5 ? (
+        mty_vbar >= 0 && ob != mty_vbar ?
+          e *= 1 - min(mty_lost[ob * MTY_NOBJ + mty_vbar], 0.75);
+        // sag: divided by the rest of the pool's draw (own draw excluded)
+        MTY_SAG > 0 ?
+          e = e / (1 + MTY_SAG * max(pool - mty_E[ob] * (1 - slider11), 0));
+      );
       e > mty_bestE ? (
         mty_secE = mty_bestE; mty_sec = mty_best;
         mty_bestE = e; mty_best = ob;
@@ -2650,7 +2664,12 @@ function mty_verdict() local(ob, e, prov, provE, prov2, provE2, pool) (
   // rival, resetting the true object mid-verdict. Now the lock
   // refreshes on its own holder every green frame and only TRANSFERS
   // when a challenger decisively beats the incumbent (1.3x raw).
-  mty_best >= 0 && !mty_bgwin && mty_bestE > 0.30 ? (
+  // the lock is a single-winner device (one working hypothesis, 1.35x
+  // slack, rivals suppressed) -- OFF in ensemble, where there is no
+  // single hypothesis to hold.
+  slider27 >= 0.5 ? (
+    mty_lock = -1;
+  ) : mty_best >= 0 && !mty_bgwin && mty_bestE > 0.30 ? (
     mty_lock < 0 || mty_best == mty_lock
       || mty_E[mty_best] > 1.3 * mty_E[mty_lock] ? mty_lock = mty_best;
     mty_lockn = mty_notec;
@@ -4063,16 +4082,20 @@ slider1 < 0.5 ? (
             // rival flaring up in A's window. One-shot at bar entry,
             // scaled by how loaded A is -- and the audio recovers
             // whoever is ACTUALLY playing, so it can't false-suppress.
-            mty_si = 0;
-            loop(MTY_NOBJ - 1,
-              (mty_si != mty_so) ? (
-                mty_sj = 0;
-                loop(mty_n[mty_si],
-                  mty_ev[mty_si * MTY_NMAX + mty_sj] *= 1 - 0.6 * mty_sload;
-                  mty_sj += 1;
+            // ENSEMBLE: the owner still gets its self-priming load above,
+            // but it does NOT cool rivals -- everyone springs for itself.
+            slider27 < 0.5 ? (
+              mty_si = 0;
+              loop(MTY_NOBJ - 1,
+                (mty_si != mty_so) ? (
+                  mty_sj = 0;
+                  loop(mty_n[mty_si],
+                    mty_ev[mty_si * MTY_NMAX + mty_sj] *= 1 - 0.6 * mty_sload;
+                    mty_sj += 1;
+                  );
                 );
+                mty_si += 1;
               );
-              mty_si += 1;
             );
           );
         );
@@ -4676,7 +4699,11 @@ ghas ? (
   gob = 0;
   loop(MTY_NOBJ,
     gn = mty_n[gob];
-    gdim = (gcommit >= 0 && gob != gcommit) ? 0.28 : 1.0;
+    // ENSEMBLE: every present object stays bright (each is its own
+    // detector); SOLO dims all but the one committed object.
+    gdim = slider27 >= 0.5 ?
+             (gob == MTY_BG || mty_E[gob] * (1 - slider11) > 0.30 ? 1.0 : 0.28)
+           : (gcommit >= 0 && gob != gcommit ? 0.28 : 1.0);
     gi = 0;
     loop(gn,
       gnb = mty_nodes + (gob * MTY_NMAX + gi) * MTY_STRIDE;
@@ -4999,6 +5026,29 @@ gfx_x = gfx_w - 68; gfx_y = gmyy + 7;
 gfx_drawstr("SLEEP");
 
 gfx_x = 12; gfx_y = gmyy + 7;
+slider27 >= 0.5 ? (
+  // ENSEMBLE: name the whole chord -- every object whose pattern is
+  // present, in parallel, no single verdict. "You're all there."
+  gfx_r = 0.35; gfx_g = 0.95; gfx_b = 0.55;
+  gfx_drawstr("MONTY   HEARING: ");
+  gens = 0; gmr2 = 0;
+  loop(MTY_NOBJ - 1,
+    mty_n[gmr2] > 0 && mty_E[gmr2] * (1 - slider11) > 0.30 ? (
+      gens > 0 ? gfx_drawstr("  ");
+      gfx_drawnumber(gmr2 + 1, 0);
+      gens += 1;
+    );
+    gmr2 += 1;
+  );
+  gens == 0 ? (
+    gfx_r = 0.55; gfx_g = 0.57; gfx_b = 0.60;
+    gfx_drawstr("-- nothing present");
+  ) : (
+    gfx_r = 0.50; gfx_g = 0.54; gfx_b = 0.58;
+    gfx_drawstr("     ("); gfx_drawnumber(gens, 0);
+    gfx_drawstr(gens == 1 ? " object)" : " objects on their own rails)");
+  );
+) :
 mty_bgwin ? (
   gfx_r = 0.55; gfx_g = 0.57; gfx_b = 0.60;
   gfx_drawstr("MONTY   the room  -- background explains the scene");
@@ -5258,7 +5308,9 @@ loop(MTY_NOBJ,
   gmbw = gfx_w - 196 - 60;
   ui_fill(184, gmyr + 2, gmbw, 11, 0.10, 0.10, 0.13);
   gme > 0 && mty_n[gmr] > 0 ? (
-    gmr == mty_best && mty_bestE > 0.30 ?
+    // ENSEMBLE: every present object (its own evidence over threshold)
+    // lights green on its own. SOLO: only the single winner is green.
+    (slider27 >= 0.5 ? gme > 0.30 : (gmr == mty_best && mty_bestE > 0.30)) ?
       ui_fill(184, gmyr + 2, gmbw * gme, 11, 0.20, 0.62, 0.38)
     : ui_fill(184, gmyr + 2, gmbw * gme, 11, 0.24, 0.42, 0.58);
   );
@@ -5397,6 +5449,16 @@ ui_toggle(gtx, gby, gtw, 22, slider10 >= 0.5);
 gfx_r = 0.88; gfx_g = 0.90; gfx_b = 0.94;
 gfx_x = gtx + 11; gfx_y = gby + 6;
 gfx_drawstr(slider10 >= 0.5 ? "42 ch  lean" : "83 ch  full");
+
+gtx += gtw + 10;
+ui_pressed(gtx, gby, gtw, 22) ? (
+  slider27 = 1 - (slider27 >= 0.5); slider_automate(slider27);
+);
+ui_toggle(gtx, gby, gtw, 22, slider27 >= 0.5);
+slider27 >= 0.5 ? (gfx_r = 0.40; gfx_g = 0.90; gfx_b = 0.55;)
+               : (gfx_r = 0.88; gfx_g = 0.90; gfx_b = 0.94;);
+gfx_x = gtx + 11; gfx_y = gby + 6;
+gfx_drawstr(slider27 >= 0.5 ? "ENSEMBLE" : "SOLO verdict");
 
 last_cap = mouse_cap;
 
