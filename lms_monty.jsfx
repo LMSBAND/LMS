@@ -2251,16 +2251,21 @@ function mty_probe_pick(a, b) local(i, j, na, nb2, ai, bj, dm, dp, d2,
 function mty_dir_veto(move) local(ob, pos, i, near, brg) (
   ob = 0;
   loop(MTY_NOBJ - 1,
+    mty_vetoed[ob] = 0;
     mty_n[ob] > 0 && mty_E[ob] * (1 - slider11) > 0.15 ? (
+      // REGISTER -- variance-aware: a node's door is 1 semitone plus
+      // its own learned wiggle, so an expressive/vibrato note is not
+      // falsely called out of register on the right object
       near = 0; i = 0;
       loop(mty_n[ob],
-        abs(mty_nodes[(ob * MTY_NMAX + i) * MTY_STRIDE] - p_m) < 1.0 ?
-          near = 1;
+        abs(mty_nodes[(ob * MTY_NMAX + i) * MTY_STRIDE] - p_m)
+          < 1.0 + mty_varr[ob * MTY_NMAX + i] ? near = 1;
         i += 1;
       );
       near == 0 ? (
         i = 0;
         loop(mty_n[ob], mty_ev[ob * MTY_NMAX + i] *= 0.3; i += 1;);
+        mty_vetoed[ob] = 2;
       ) : (
         pos = mty_Epos[ob];
         (pos >= 0 && pos < mty_n[ob] && abs(move) > 0.3) ? (
@@ -2268,6 +2273,7 @@ function mty_dir_veto(move) local(ob, pos, i, near, brg) (
           (brg * move < 0 && abs(brg) > 0.5) ? (
             i = 0;
             loop(mty_n[ob], mty_ev[ob * MTY_NMAX + i] *= 0.4; i += 1;);
+            mty_vetoed[ob] = 1;
           );
         );
       );
@@ -3328,6 +3334,8 @@ mty_Esp = mty_sp + MTY_NOBJ * NSP;    // [ob] space evidence (live)
 cur_sp  = mty_Esp + MTY_NOBJ;         // [NSP] this frame's pan
 mty_lost = cur_sp + NSP;              // [loser*NOBJ+winner] the grudge
                                       // (who); the bar map is the where
+mty_vetoed = mty_lost + MTY_NOBJ * MTY_NOBJ;  // [ob] live fast-veto flag:
+                                      // 0 none, 1 wrong-way, 2 out-of-register
 
 // Read the two leaks off the raw NAP for the current frame. Timbre is
 // harmonic-normalized (pitch-invariant); touch is the low CF energy,
@@ -5022,6 +5030,11 @@ loop(MTY_NOBJ,
         gfx_drawstr("  yields to ");
         gfx_drawnumber(mty_vbar + 1, 0);
       );
+      // the fast veto, live: this pattern just contradicted the audio
+      mty_vetoed[gmr] == 1 ? (gfx_r = 0.80; gfx_g = 0.40; gfx_b = 0.45;
+                              gfx_drawstr("  wrong way"););
+      mty_vetoed[gmr] == 2 ? (gfx_r = 0.80; gfx_g = 0.40; gfx_b = 0.45;
+                              gfx_drawstr("  off register"););
     );
   );
 
