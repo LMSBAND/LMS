@@ -1782,15 +1782,7 @@ function mty_clear(ob) local(i) (
   memset(mty_cex + ob * CEX_MAX * CEX_STR, 0, CEX_MAX * CEX_STR);
   mty_kin[ob] = 0;
   i = 0;
-  loop(MTY_BARS, mty_bar[i * MTY_NOBJ + ob] = 0; i += 1;  memset(mty_dir + ob * MTY_NMAX, 0, MTY_NMAX);
-  memset(mty_varr + ob * MTY_NMAX, 0, MTY_NMAX);
-  mty_taught[ob] = 0;
-  mty_timbn[ob] = 0;
-  memset(mty_timb + ob * TB, 0, TB);
-  memset(mty_tch + ob * TC, 0, TC);
-  mty_Etm[ob] = 0; mty_Etc[ob] = 0; mty_Esp[ob] = 0;
-  memset(mty_sp + ob * NSP, 0, NSP);
-);
+  loop(MTY_BARS, mty_bar[i * MTY_NOBJ + ob] = 0; i += 1;);
   memset(mty_dir + ob * MTY_NMAX, 0, MTY_NMAX);
   memset(mty_varr + ob * MTY_NMAX, 0, MTY_NMAX);
   mty_taught[ob] = 0;
@@ -1799,6 +1791,9 @@ function mty_clear(ob) local(i) (
   memset(mty_tch + ob * TC, 0, TC);
   mty_Etm[ob] = 0; mty_Etc[ob] = 0; mty_Esp[ob] = 0;
   memset(mty_sp + ob * NSP, 0, NSP);
+  i = 0;
+  loop(MTY_NOBJ, mty_lost[ob * MTY_NOBJ + i] = 0;
+                 mty_lost[i * MTY_NOBJ + ob] = 0; i += 1;);
 );
 
 // Is this object on its own learned bars right now (one bar of slack
@@ -2434,20 +2429,50 @@ function mty_start_match() local(gap) (
   mw_ob = 0; mw_ni = 0; mw_active = 1;
 );
 
-function mty_verdict() local(ob, e) (
+function mty_verdict() local(ob, e, prov, provE, prov2, provE2) (
+  // REMEMBERED VETO (Bryan: "have I voted here before and lost?
+  // pattern + location winner should make you more cautious next
+  // time -- and remember who did it"). Evidence of PRESENCE grows;
+  // this gives evidence of ABSENCE a way to grow too. Pass 1 finds
+  // the raw leader. Pass 2 damps each object by how much it has
+  // LOST TO THAT LEADER before -- a pairwise, learned, persistent
+  // grudge -- so an object that reliably loses to a rival yields to
+  // it instead of trading the lead frame to frame (the "dancing in
+  // between"). A clear raw win still overrides the caution. The
+  // LOSER learns; the winner is untouched -- distributed, and it
+  // converges (yield -> stop losing -> stable) where the old
+  // territorial society oscillated.
+  prov = -1; provE = 0; prov2 = -1; provE2 = 0;
+  ob = 0;
+  loop(MTY_NOBJ - 1,
+    mty_n[ob] > 0 ? (
+      e = mty_E[ob] * (1 - slider11);
+      e > provE ? (provE2 = provE; prov2 = prov; provE = e; prov = ob;)
+        : e > provE2 ? (provE2 = e; prov2 = ob;);
+    );
+    ob += 1;
+  );
+  // learn: a CONFIDENT runner-up that lost remembers losing, to whom
+  (play_state & 1) && prov >= 0 && prov2 >= 0 && provE > 0.30
+    && provE2 > 0.6 * provE ?
+    mty_lost[prov2 * MTY_NOBJ + prov] =
+      min(mty_lost[prov2 * MTY_NOBJ + prov] + 0.003, 1);
+
+  // the WHERE is the bar map (Bryan: "these are for places -- that's
+  // an AND rule, we have that already"): the current bar's owner is
+  // who has won HERE, and an object is damped by its grudge against
+  // that owner -- lost-to-B (who) AND at-B's-place (where). A
+  // newcomer with no grudge sails through undamped and can unseat a
+  // cautious veteran; absence of history is an advantage.
+  mty_vbar = (play_state & 1) ?
+    mty_barown(floor(beat_position / max(ts_num, 1))) : -1;
   mty_best = -1; mty_sec = -1; mty_bestE = 0; mty_secE = 0;
   ob = 0;
   loop(MTY_NOBJ - 1,                       // the room ranks separately
     mty_n[ob] > 0 ? (
-      // THE FEDERATION VERDICT. Four witnesses on one object, each in
-      // its own frame: the melody (compounding path), the second
-      // voice (feature presence), the timbre expert (color), the
-      // touch expert (felt bass). Any competent witness can light the
-      // object -- so the sax, silent to the melody LM in a mix,
-      // lights on TIMBRE alone -- and agreement among them is the
-      // strongest signal of all. Noisy-OR: 1 - product of doubts, so
-      // one strong witness suffices and several compound.
-      e = mty_E[ob] * (1 - slider11);   // barebones: raw melody evidence
+      e = mty_E[ob] * (1 - slider11);   // raw melody evidence
+      mty_vbar >= 0 && ob != mty_vbar ?
+        e *= 1 - min(mty_lost[ob * MTY_NOBJ + mty_vbar], 0.75);
       e > mty_bestE ? (
         mty_secE = mty_bestE; mty_sec = mty_best;
         mty_bestE = e; mty_best = ob;
@@ -3183,6 +3208,8 @@ spR   = spL + NSP;                    // [NSP] band energy, right
 mty_sp  = spR + NSP;                  // [ob*NSP] learned pan profile
 mty_Esp = mty_sp + MTY_NOBJ * NSP;    // [ob] space evidence (live)
 cur_sp  = mty_Esp + MTY_NOBJ;         // [NSP] this frame's pan
+mty_lost = cur_sp + NSP;              // [loser*NOBJ+winner] the grudge
+                                      // (who); the bar map is the where
 
 // Read the two leaks off the raw NAP for the current frame. Timbre is
 // harmonic-normalized (pitch-invariant); touch is the low CF energy,
@@ -4769,6 +4796,15 @@ loop(MTY_NOBJ,
                              gfx_drawstr("  B"););
       mty_Esp[gmr] > 0.45 ? (gfx_r = 0.60; gfx_g = 0.85; gfx_b = 0.45;
                              gfx_drawstr("  S"););
+      // the remembered veto: at the current place, if this object is
+      // being held down by a grudge against the bar's owner, say so --
+      // "yields to obj N" -- so you can see who beat whom, and where
+      mty_vbar >= 0 && gmr != mty_vbar
+        && mty_lost[gmr * MTY_NOBJ + mty_vbar] > 0.15 ? (
+        gfx_r = 0.75; gfx_g = 0.45; gfx_b = 0.50;
+        gfx_drawstr("  yields to ");
+        gfx_drawnumber(mty_vbar + 1, 0);
+      );
     );
   );
 
@@ -4890,9 +4926,10 @@ last_cap = mouse_cap;
 // v12 added the taught flag -- purposeful learning outranks daughters.
 // v13 added the timbre and touch experts -- the federation is learned.
 // v14 added the space expert (pan) -- the second ear.
-mser_v = 14;
+// v15 added the remembered veto (pairwise learned loss).
+mser_v = 15;
 file_var(0, mser_v);
-mser_v >= 3 && mser_v <= 14 ? (
+mser_v >= 3 && mser_v <= 15 ? (
   file_mem(0, mty_n, MTY_NOBJ);
   file_mem(0, mty_nodes, MTY_NOBJ * MTY_NMAX * MTY_STRIDE);
   mser_v >= 4 ? file_mem(0, mty_occ, MTY_NOBJ * 3);
@@ -4913,6 +4950,7 @@ mser_v >= 3 && mser_v <= 14 ? (
     file_mem(0, mty_timbn, MTY_NOBJ);
   );
   mser_v >= 14 ? file_mem(0, mty_sp, MTY_NOBJ * NSP);
+  mser_v >= 15 ? file_mem(0, mty_lost, MTY_NOBJ * MTY_NOBJ);
   // bearings are derived from edges: rebuild after a read (file_avail
   // is non-negative when reading)
   file_avail(0) >= 0 ? (
