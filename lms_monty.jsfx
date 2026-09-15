@@ -2238,8 +2238,9 @@ function mty_probe_pick(a, b) local(i, j, na, nb2, ai, bj, dm, dp, d2,
 // by itself. The other one literally copies its graph to the location
 // by knowing what happens next in it.
 // THE FAST VETO (Bryan: "same note, opposite trajectory -- that's all
-// you need to know about an actual audio object"). Two structural
-// non-starters, checked per proven note, no learning:
+// you need to know about an actual audio object"). Three structural
+// non-starters -- the free not-mes -- checked per proven note, no
+// learning:
 //  REGISTER -- no node within a full semitone of this note means the
 //    note is outside the pattern's register: it can't be playing.
 //  DIRECTION -- the object's habitual exit here (bearing) points the
@@ -2247,8 +2248,17 @@ function mty_probe_pick(a, b) local(i, j, na, nb2, ai, bj, dm, dp, d2,
 //    way, not this object. This is what tells an ascending line from
 //    a descending one INSTANTLY, without order weight breaking
 //    recognition -- it suppresses the contradiction rather than
-//    gating the path. Hard cut (0.3-0.4), recoverable if it was noise.
-function mty_dir_veto(move) local(ob, pos, i, near, brg) (
+//    gating the path.
+//  TIME -- the note's IOI class (pulse-relative, tempo-invariant) is
+//    far from what this node expects: right notes, wrong rhythm, not
+//    my game. The free not-me in time, mirror of direction.
+// Hard cut (0.3-0.4), recoverable if it was noise -- AND "not this but
+// that": whatever is suppressed off the wrong objects is redistributed
+// to the rivals that fit, priming the right guess as it kills the
+// wrong one. Flags: 1 wrong-way, 2 off-register, 3 off-tempo.
+function mty_dir_veto(move)
+  local(ob, pos, i, near, brg, supp, ev0, freed, wsum, nz) (
+  freed = 0; wsum = 0;
   ob = 0;
   loop(MTY_NOBJ - 1,
     mty_vetoed[ob] = 0;
@@ -2263,22 +2273,73 @@ function mty_dir_veto(move) local(ob, pos, i, near, brg) (
         i += 1;
       );
       near == 0 ? (
-        i = 0;
-        loop(mty_n[ob], mty_ev[ob * MTY_NMAX + i] *= 0.3; i += 1;);
+        ev0 = 0; i = 0;
+        loop(mty_n[ob],
+          ev0 += mty_ev[ob * MTY_NMAX + i];
+          mty_ev[ob * MTY_NMAX + i] *= 0.3;
+          i += 1;
+        );
+        freed += ev0 * 0.7;                 // 70% of it was just freed
         mty_vetoed[ob] = 2;
       ) : (
+        supp = 1;
         pos = mty_Epos[ob];
-        (pos >= 0 && pos < mty_n[ob] && abs(move) > 0.3) ? (
+        pos >= 0 && pos < mty_n[ob] ? (
+          // DIRECTION -- same note, wrong way
           brg = mty_dir[ob * MTY_NMAX + pos];
-          (brg * move < 0 && abs(brg) > 0.5) ? (
-            i = 0;
-            loop(mty_n[ob], mty_ev[ob * MTY_NMAX + i] *= 0.4; i += 1;);
-            mty_vetoed[ob] = 1;
+          (abs(move) > 0.3 && brg * move < 0 && abs(brg) > 0.5) ?
+            (supp *= 0.4; mty_vetoed[ob] = 1);
+          // TIME -- the free not-me in time (Bryan): the note's IOI
+          // class is far from what this node expects. Wrong rhythm,
+          // not my game -- a walk played at half speed is not the walk.
+          // Pulse-relative z, so it is tempo-invariant; >1.5 = ~3x off.
+          nz = mty_nodes[(ob * MTY_NMAX + pos) * MTY_STRIDE + 8];
+          (slider23 > 0.3 && nz != MTY_ZNONE && p_z != MTY_ZNONE
+            && abs(nz - p_z) > 1.5) ?
+            (supp *= 0.4; mty_vetoed[ob] == 0 ? mty_vetoed[ob] = 3);
+        );
+        supp < 1 ? (
+          ev0 = 0; i = 0;
+          loop(mty_n[ob],
+            ev0 += mty_ev[ob * MTY_NMAX + i];
+            mty_ev[ob * MTY_NMAX + i] *= supp;
+            i += 1;
           );
+          freed += ev0 * (1 - supp);
         );
       );
     );
     ob += 1;
+  );
+  // NOT THIS BUT THAT (Bryan: "the brain pov -- not this but that").
+  // A veto that only suppresses is half a brain. The energy freed from
+  // the wrong objects flows to the rivals that DO fit -- biased
+  // competition. Redistribute half of it across the non-vetoed
+  // on-pattern objects, weighted by how well each is already doing,
+  // landing on each one's current bet so its NEXT note starts warm.
+  // The wrong note doesn't just kill the wrong guess, it primes the
+  // right one -- "obviously incorrect prepares for obviously correct."
+  freed > 0 ? (
+    ob = 0;
+    loop(MTY_NOBJ - 1,
+      (mty_vetoed[ob] == 0 && mty_n[ob] > 0
+        && mty_E[ob] * (1 - slider11) > 0.15) ?
+        wsum += mty_E[ob] * (1 - slider11);
+      ob += 1;
+    );
+    wsum > 0 ? (
+      ob = 0;
+      loop(MTY_NOBJ - 1,
+        (mty_vetoed[ob] == 0 && mty_n[ob] > 0
+          && mty_E[ob] * (1 - slider11) > 0.15) ? (
+          pos = mty_Epos[ob];
+          pos >= 0 && pos < mty_n[ob] ?
+            mty_ev[ob * MTY_NMAX + pos] +=
+              freed * 0.5 * (mty_E[ob] * (1 - slider11) / wsum);
+        );
+        ob += 1;
+      );
+    );
   );
 );
 
@@ -5147,6 +5208,8 @@ loop(MTY_NOBJ,
                               gfx_drawstr("  wrong way"););
       mty_vetoed[gmr] == 2 ? (gfx_r = 0.80; gfx_g = 0.40; gfx_b = 0.45;
                               gfx_drawstr("  off register"););
+      mty_vetoed[gmr] == 3 ? (gfx_r = 0.80; gfx_g = 0.40; gfx_b = 0.45;
+                              gfx_drawstr("  off tempo"););
     );
   );
 
