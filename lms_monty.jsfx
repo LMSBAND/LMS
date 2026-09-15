@@ -1,7 +1,21 @@
-desc:MONTY - auditory objects, learned and recognized, always on
+desc:MONTY 2 SPREAD EAGLE - auditory objects, four senses, always on
 //tags: analysis cochlea carfac sai recognition learning psychoacoustics
 //author: LMS / Smart Guys 2.0
 //license: Apache-2.0 (ports google/carfac, (c) Richard F. Lyon)
+//
+// MONTY 2: SPREAD EAGLE. De-confused, not dumbed down. The territorial
+// society that oscillated (challenge ledgers, authority wars, home-rule
+// handbacks) is gone; the noisy-OR that piled evidence up is gone.
+// What stays is spread wide -- four experts on one raw stereo image,
+// each a champion of its own axis, at 7% of a core:
+//   SHAPE    the melody (the ear): pitch x place x pulse-time, matched
+//            by displacement over directed order edges
+//   MATERIAL timbre, the spectral texture seen the eye's way
+//   FELT     the low end, the bass you feel (touch)
+//   SPACE    where it sits in the stereo field (the second ear) --
+//            the champion separator, and the sole tie-break
+// The verdict is raw evidence; space breaks ties; the room explains
+// silence; nothing anneals, nothing lies. Learn once, hear anywhere.
 options:gmem=DrumBanger
 
 // ============================================================================
@@ -213,22 +227,8 @@ slider13:1<0.5,3,0.1>-Tolerance scale
 slider14:0.9<0.5,1,0.005>-Silence decay (per half second of gap)
 slider15:0<0,9,1>-Learn slot (0 = off, 9 = background)
 
-// ---- LESIONS (audiomonty/lesions.py, ported) ----
-// Hearing loss as configuration: every one is a knob on the published
-// CARFAC model, nothing ad hoc, and the predictions live in MontySAI's
-// docs/damaged_ear_predictions.md. The suite already had two of the
-// five -- AGC open (slider5) is L5 recruitment, channel density
-// (slider10) is L4-flavored spectral starvation. These are the rest.
-// VISIBLE sliders on purpose: lesions are experiment parameters, and
-// an experiment parameter you cannot see is a lie waiting to happen.
-// Efferent politics, from the Python: a lesion is fate, an efferent is
-// a decision -- same physical knob (OHC undamping over a place range),
-// so the band has a type switch instead of two bands.
-slider16:0<0,8000,50>Lesion band lo (Hz, 0 = off)
-slider17:2000<100,12000,50>Lesion band hi (Hz)
-slider18:0<0,1,1{Dead region (no neurons),Efferent suppress (OHC x0.25)}>Lesion band type
-slider19:1<0,1,0.05>OHC health (undamping scale, 1 = healthy)
-slider20:1<1,8,0.5>IHC tau scale (1 = healthy, TFS blurs as it rises)
+// (lesions removed in the SPREAD EAGLE cleanup -- a damaged-ear
+// experiment, not part of recognition; sliders 16-20 retired.)
 
 // ---- TIMBRE SOURCE, the audio_sm decision replayed ----
 // The Python measured it: timbre through the ear separates instruments
@@ -311,14 +311,8 @@ slider25:0<0,1,0.05>Order weight (0 = unordered cloud, 1 = strict sequence)
 // everything.
 slider26:0<0,9,1>Attend to slot (0 = off; listen FOR that object)
 
-// THE CONTRAST: slot C := (with-sax) A minus (without-sax) B, the
-// horn by subtraction. Set A and B, then flip MAKE DIFF to 1 -- it
-// fires once into the lowest empty slot and you flip it back. Attend
-// to that slot to find the sax; attend to it on the without-take and
-// it must stay dark (the hallucination trap).
-slider27:0<0,9,1>Contrast A (with the instrument)
-slider28:0<0,9,1>Contrast B (without it)
-slider29:0<0,1,1{idle,GO}>Make diff (A minus B -> empty slot)
+// (contrast object retired in the cleanup -- it was a workaround from
+// before the second ear; space separates instruments now.)
 
 // Audio passes through untouched. This is a MONITOR: the cochlea and the
 // image are a tap off the signal, and the thing you hear is the thing you
@@ -650,9 +644,9 @@ function design_ihc() local(g1max, r1min, c1, r1, g10, r10, rest_i1, cap1_v,
   // poke state (lesions.py's own rule). Scaling the three the Python
   // scales -- lpf, tau1_in, tau1_out -- drops the polarity corner
   // (corner = 0.656/tau1_in) and blurs fine structure. tau2 untouched.
-  ihc_tau_lpf  = 0.000080 * slider20;
-  ihc_tau1_in  = 0.000200 * slider20;
-  ihc_tau1_out = 0.000500 * slider20;
+  ihc_tau_lpf  = 0.000080;
+  ihc_tau1_in  = 0.000200;
+  ihc_tau1_out = 0.000500;
 
   g1max = ihc_detect(10);            // conductance at a very high level
   r1min = 1 / g1max;
@@ -1083,12 +1077,12 @@ function ear_step(x, use_nap) local(ch, v, r, z1o, z2o, io, z, zz2, zz3,
     // the caveat lesions.py had to state, where raw-observation timbre
     // handed the LM a side channel around the lesion. Here the timbre
     // pathway passes THROUGH the ear, so damage reaches it honestly.
-    nap_acc[ch] += napv * les_mask[ch];
+    nap_acc[ch] += napv;
 
     // one column of nerve into the SAI ring, rectified (see @sample for
     // why a signed trigger source would halve-period the image)
     sai_ib[ch * sai_ring + sai_wp] =
-      max(use_nap ? napv * les_mask[ch] : v, 0);
+      max(use_nap ? napv : v, 0);
 
     ch += 1;
   );
@@ -2670,52 +2664,6 @@ function mty_remove(ob, r) local(n, k, b, nb1, nb2) (
   mty_n[ob] = n;
 );
 
-// ---- THE CONTRAST OBJECT: subtraction as an instrument finder ----
-// (Bryan + the other Fable's sax-mute probe, made a learned thing.)
-// Slot c becomes A minus B: every node of A (with-sax mix) that has
-// no near match in B (without-sax mix) BY LOCATION, or a match whose
-// TIMBRE has diverged, is by construction the horn -- its own
-// register once triggers are up, or the color it paints on shared
-// bass nodes. The most honest object in the brain: derived by
-// subtraction from two things the ear actually heard. Attend to it
-// to find the sax; attend to it on the without-take and it must stay
-// dark -- the hallucination trap is the same graph run backwards.
-function mty_contrast(a, b, c) local(i, j, ai, bb, dx, dy, d2, best,
-                                     tdif, k, cn, cb) (
-  mty_clear(c);
-  i = 0;
-  loop(mty_n[a],
-    ai = mty_nodes + (a * MTY_NMAX + i) * MTY_STRIDE;
-    best = 1000000;
-    j = 0;
-    loop(mty_n[b],
-      bb = mty_nodes + (b * MTY_NMAX + j) * MTY_STRIDE;
-      dx = ai[0] - bb[0]; dy = (ai[1] - bb[1]) * 12;
-      d2 = dx * dx + dy * dy;
-      d2 < best ? (best = d2; cb = j;);
-      j += 1;
-    );
-    // no B node within 1.5 semitones -> sax's own place; or a match
-    // whose timbre differs by more than 0.8 total -> the horn's color
-    tdif = 0;
-    mty_n[b] > 0 && best <= 2.25 ? (
-      bb = mty_nodes + (b * MTY_NMAX + cb) * MTY_STRIDE;
-      k = 0;
-      loop(4, tdif += abs(ai[3 + k] - bb[3 + k]); k += 1;);
-    );
-    (best > 2.25 || tdif > 0.8) && mty_n[c] < MTY_NMAX ? (
-      cn = mty_n[c];
-      memcpy(mty_nodes + (c * MTY_NMAX + cn) * MTY_STRIDE,
-             mty_nodes + (a * MTY_NMAX + i) * MTY_STRIDE, MTY_STRIDE);
-      mty_nodes[(c * MTY_NMAX + cn) * MTY_STRIDE + 7] = 3;   // real
-      mty_n[c] = cn + 1;
-    );
-    i += 1;
-  );
-  mty_taught[c] = 1;
-  mty_disc[c] = 0;
-);
-
 // Shake the tails: the confirmed core is the hits>=3 pitch range;
 // never-confirmed nodes (hits<=1) more than 6 semitones outside it
 // are removed outright. Safe any time a verdict was held -- the
@@ -3019,7 +2967,6 @@ function mty_silence(rate) local(i) (
 p_tim = nap_mean + MAX_CH;        // 4 slots of percept timbre
 mty_trail = p_tim + 8;            // 64 x (pitch, place, frame stamp): the
 MTY_TRAILN = 64;                  // recent path, for the graph view only
-les_mask = mty_trail + MTY_TRAILN * 3;   // [ch] 1 = neurons alive
 
 // ---- RAW TIMBRE: five resonators riding the tracked pitch ----
 // The Python took +-4% FFT bands of the step's waveform at harmonics
@@ -3031,7 +2978,7 @@ les_mask = mty_trail + MTY_TRAILN * 3;   // [ch] 1 = neurons alive
 // frame reads them, so an energy is always integrated at the pitch the
 // frame it belongs to detected -- one frame of lag on a pitch change,
 // well inside the tracker's own 3-frame hold.
-rg_w  = les_mask + MAX_CH;    // [5] radians per sample, 0 = untuned
+rg_w  = mty_trail + MTY_TRAILN * 3;  // [5] radians per sample
 rg_ph = rg_w + 5;             // [5] phase
 rg_cr = rg_ph + 5;            // [5] leaky in-phase
 rg_ci = rg_cr + 5;            // [5] leaky quadrature
@@ -3437,27 +3384,6 @@ function fed_tick() local(sb, s, hb, alive, votes, best, bi, e, i,
 // reseeds state from them -- the same order the Python enforces (scale
 // zr_coeffs, then reseed zb_memory from the scaled copy).
 //
-// THE MASK IS NEURAL, NOT MECHANICAL. A dead region is dead inner hair
-// cells: the membrane above it still moves, the nerve says nothing. So
-// the mask zeroes the NAP's contributions (ring write in NAP mode, and
-// the timbre accumulator, which is nerve by definition) and leaves the
-// BM trigger source alone -- switch to BM (slider7) and the dead region
-// audibly "heals", which is not a bug, it is what a cochlear microphonic
-// measurement would show. The AGC also keeps seeing the unmasked NAP,
-// exactly as the reference runs before the Python masks post-hoc.
-function apply_lesions() local(ch, pf, s, inband) (
-  ch = 0;
-  loop(n_ch,
-    pf = pole_freqs[ch];
-    inband = slider16 > 0 && pf >= slider16 && pf <= slider17;
-    s = slider19;                              // L2, global OHC loss
-    inband && slider18 >= 0.5 ? s *= 0.25;     // efferent suppression
-    s != 1 ? c_zr[ch] *= s;
-    les_mask[ch] = (inband && slider18 < 0.5) ? 0 : 1;   // L1 dead region
-    ch += 1;
-  );
-);
-
 // slot colors, shared by the graph view and the strip so a dot and its
 // bar read as the same object
 function mty_col(i, a) (
@@ -3487,7 +3413,6 @@ sai_q_mt = slider10 >= 0.5 ? 0.20 : 0.15;
 
 build_poles();
 design();
-apply_lesions();
 design_ihc();
 design_agc();
 car_reset();
@@ -3546,11 +3471,6 @@ sai_last_seg = slider3;
 sai_last_nt  = slider4;
 sai_last_log = slider6;
 sai_last_dens = slider10;
-les_last_lo   = slider16;
-les_last_hi   = slider17;
-les_last_type = slider18;
-les_last_ohc  = slider19;
-les_last_tau  = slider20;
 
 @slider
 
@@ -3577,17 +3497,7 @@ les_last_tau  = slider20;
 // A lesion is a redesign of the ear, not a poke at its state, so it
 // takes the same flag-and-wait path as a density change: raise the
 // flag, let the audio thread rebuild at a frame boundary.
-(slider16 != les_last_lo || slider17 != les_last_hi
- || slider18 != les_last_type || slider19 != les_last_ohc
- || slider20 != les_last_tau) ? (
-  les_last_lo   = slider16;
-  les_last_hi   = slider17;
-  les_last_type = slider18;
-  les_last_ohc  = slider19;
-  les_last_tau  = slider20;
-  les_dirty = 1;
-  sai_dirty = 1;
-);
+
 
 @sample
 
@@ -3667,15 +3577,13 @@ slider1 < 0.5 ? (
       // because every SAI stride is n_ch-sized. Expensive, audible as
       // one dropped frame, and only ever caused by a human clicking a
       // button that says it changes the number of channels.
-      ((slider10 >= 0.5 ? 1.0 : 0.5) != erb_per_step || les_dirty) ? (
-        les_dirty = 0;
+      (slider10 >= 0.5 ? 1.0 : 0.5) != erb_per_step ? (
         erb_per_step = slider10 >= 0.5 ? 1.0 : 0.5;
         sai_q_ev = slider10 >= 0.5 ? 0.20 : 0.25;
         sai_q_mt = slider10 >= 0.5 ? 0.20 : 0.15;
         build_poles();
         design();
-        apply_lesions();
-        design_ihc();
+                design_ihc();
         design_agc();
         car_reset();
         sai_alloc();
@@ -3738,28 +3646,6 @@ slider1 < 0.5 ? (
       // the timbre and touch experts read the raw and vote
       mty_sense_now();
       mty_sense_match();
-
-      // the contrast fire: edge-triggered, once, into the lowest
-      // empty slot -- built here at a frame boundary so the graph is
-      // not mid-walk when it is copied
-      slider29 >= 0.5 && !mty_diff_done ? (
-        mty_diff_done = 1;
-        mty_diff_a = floor(slider27 + 0.5) - 1;
-        mty_diff_b = floor(slider28 + 0.5) - 1;
-        (mty_diff_a >= 0 && mty_diff_a < MTY_BG && mty_n[mty_diff_a] > 0
-         && mty_diff_b >= 0 && mty_diff_b < MTY_BG && mty_n[mty_diff_b] > 0
-         && mty_diff_a != mty_diff_b) ? (
-          mty_diff_c = -1; mty_ci = 0;
-          loop(MTY_BG,
-            mty_n[mty_ci] == 0 && mty_diff_c < 0 ? mty_diff_c = mty_ci;
-            mty_ci += 1;
-          );
-          mty_diff_c >= 0 ? (
-            mty_contrast(mty_diff_a, mty_diff_b, mty_diff_c);
-            mty_diff_note = mty_frames;
-          );
-        );
-      ) : slider29 < 0.5 ? mty_diff_done = 0;
 
       // a loop wrap is a phrase boundary: the transport jumping
       // backward ends the take as surely as silence does
@@ -4595,8 +4481,7 @@ gmarm = floor(slider15 + 0.5);
 gmnag = 0;
 gmr2 = 0;
 loop(MTY_NOBJ - 1, mty_n[gmr2] > 0 ? gmnag = 1; gmr2 += 1;);
-gmnag && mty_n[MTY_BG] < 8
-  && !(slider16 > 0 || slider19 < 1 || slider20 > 1) ? (
+gmnag && mty_n[MTY_BG] < 8 ? (
   gfx_r = 0.95; gfx_g = 0.55; gfx_b = 0.25;
   gfx_x = gfx_w - 400; gfx_y = gmyy + 7;
   gfx_drawstr("NO BACKGROUND TAUGHT -- arm BG, run room tone");
@@ -4720,20 +4605,6 @@ floor(slider26 + 0.5) >= 1 ? (
   );
 );
 
-// a contrast object was just derived
-mty_diff_note > 0 && mty_frames - mty_diff_note < 400 ? (
-  gfx_r = 0.90; gfx_g = 0.70; gfx_b = 0.30;
-  gfx_drawstr("    DIFF: obj ");
-  gfx_drawnumber(mty_diff_a + 1, 0);
-  gfx_drawstr(" minus ");
-  gfx_drawnumber(mty_diff_b + 1, 0);
-  gfx_drawstr(" -> slot ");
-  gfx_drawnumber(mty_diff_c + 1, 0);
-  gfx_drawstr(" (");
-  gfx_drawnumber(mty_n[mty_diff_c], 0);
-  gfx_drawstr(" nodes)");
-);
-
 // the glance-band's report: the last phrase's shape, upright or in
 // the mirror -- the pose readout that came back through the eyeball
 mty_ct_at > 0 && mty_frames - mty_ct_at < 300 ? (
@@ -4792,19 +4663,6 @@ mty_dropped > 0 ? (
   gfx_drawnumber(mty_dropped, 0);
 );
 
-// the ear's damage is never allowed to be invisible: any active lesion
-// wears a flag next to the verdict it might be shaping
-(slider16 > 0 || slider19 < 1 || slider20 > 1) ? (
-  gfx_r = 0.95; gfx_g = 0.35; gfx_b = 0.30;
-  gfx_x = gfx_w - 380; gfx_y = gmyy + 7;
-  gfx_drawstr("EAR LESIONED");
-  slider16 > 0 ? gfx_drawstr(slider18 < 0.5 ? "  dead band" : "  efferent");
-  slider19 < 1 ? gfx_drawstr("  ohc");
-  slider20 > 1 ? gfx_drawstr("  tau");
-  // the lesions.py rule, enforced on screen: raw timbre is a side
-  // channel around the damage, so a lesioned run wearing it is warned
-  slider21 < 0.5 ? gfx_drawstr("  !! RAW TIMBRE SIDE-CHANNEL");
-);
 
 // eight slots: nodes held, LEARN arm, CLR (armed slots only), evidence
 gmr = 0;
