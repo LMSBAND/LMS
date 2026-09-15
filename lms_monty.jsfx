@@ -3758,6 +3758,35 @@ slider1 < 0.5 ? (
       (play_state & 1) ? (
         beat_position < mty_lastbeat - 0.5 ? mty_contour_close();
         mty_lastbeat = beat_position;
+
+        // THE SPRING RELEASES (Bryan: "tie the support to the frame,
+        // jump-start recognition -- remember the spring"). Crossing
+        // into a new bar, the support this bar's owner earned here
+        // before (the bar map is that stored potential) is released
+        // as STARTING evidence -- the pattern begins warm instead of
+        // from cold zero. It can't false-win: if the audio confirms,
+        // it snaps to recognition; if not, it drains in a note or
+        // two. Loaded on arrival, released if real, dissipated if not.
+        mty_sbar = floor(beat_position / max(ts_num, 1));
+        mty_sbar != mty_spring_bar ? (
+          mty_spring_bar = mty_sbar;
+          mty_so = mty_barown(mty_sbar);
+          mty_so >= 0 && mty_so != MTY_BG && mty_n[mty_so] > 0 ? (
+            // load ~ how established the owner is here, capped
+            mty_sload = min(mty_bar[mty_sbar * MTY_NOBJ + mty_so] / 400, 0.5);
+            // release into the owner's most-worn node (the anchor the
+            // pattern is likeliest to enter on)
+            mty_si = 0; mty_sbest = -1; mty_shb = 0;
+            loop(mty_n[mty_so],
+              mty_nodes[(mty_so * MTY_NMAX + mty_si) * MTY_STRIDE + 7] > mty_shb ?
+                (mty_shb = mty_nodes[(mty_so * MTY_NMAX + mty_si) * MTY_STRIDE + 7];
+                 mty_sbest = mty_si;);
+              mty_si += 1;
+            );
+            mty_sbest >= 0 ? mty_ev[mty_so * MTY_NMAX + mty_sbest] =
+              max(mty_ev[mty_so * MTY_NMAX + mty_sbest], mty_sload / (1 - slider11));
+          );
+        );
       );
 
       // the noise-floor tracker: every hop's RMS, and a slow-decay
