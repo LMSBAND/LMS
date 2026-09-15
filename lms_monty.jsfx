@@ -2237,6 +2237,45 @@ function mty_probe_pick(a, b) local(i, j, na, nb2, ai, bj, dm, dp, d2,
 // the challenge ledger at once, so a fully-predicted phrase annexes
 // by itself. The other one literally copies its graph to the location
 // by knowing what happens next in it.
+// THE FAST VETO (Bryan: "same note, opposite trajectory -- that's all
+// you need to know about an actual audio object"). Two structural
+// non-starters, checked per proven note, no learning:
+//  REGISTER -- no node within a full semitone of this note means the
+//    note is outside the pattern's register: it can't be playing.
+//  DIRECTION -- the object's habitual exit here (bearing) points the
+//    opposite way from the move that just happened: same note, wrong
+//    way, not this object. This is what tells an ascending line from
+//    a descending one INSTANTLY, without order weight breaking
+//    recognition -- it suppresses the contradiction rather than
+//    gating the path. Hard cut (0.3-0.4), recoverable if it was noise.
+function mty_dir_veto(move) local(ob, pos, i, near, brg) (
+  ob = 0;
+  loop(MTY_NOBJ - 1,
+    mty_n[ob] > 0 && mty_E[ob] * (1 - slider11) > 0.15 ? (
+      near = 0; i = 0;
+      loop(mty_n[ob],
+        abs(mty_nodes[(ob * MTY_NMAX + i) * MTY_STRIDE] - p_m) < 1.0 ?
+          near = 1;
+        i += 1;
+      );
+      near == 0 ? (
+        i = 0;
+        loop(mty_n[ob], mty_ev[ob * MTY_NMAX + i] *= 0.3; i += 1;);
+      ) : (
+        pos = mty_Epos[ob];
+        (pos >= 0 && pos < mty_n[ob] && abs(move) > 0.3) ? (
+          brg = mty_dir[ob * MTY_NMAX + pos];
+          (brg * move < 0 && abs(brg) > 0.5) ? (
+            i = 0;
+            loop(mty_n[ob], mty_ev[ob * MTY_NMAX + i] *= 0.4; i += 1;);
+          );
+        );
+      );
+    );
+    ob += 1;
+  );
+);
+
 function mty_pred_check() local(ob, pos, j, nb, hasedge, hitj, d) (
   mty_tolx = 1;   // never inherit the incumbent's slack
   ob = 0;
@@ -3859,7 +3898,8 @@ slider1 < 0.5 ? (
           // the interval from the previous proven note, for range
           // discipline in learning (a real leap connects; a blip
           // arrives from nowhere)
-          mty_jump = mty_lastm > -900 ? abs(p_m - mty_lastm) : 0;
+          mty_move = mty_lastm > -900 ? p_m - mty_lastm : 0;   // signed
+          mty_jump = abs(mty_move);
           mty_lastm = p_m;
           mty_i = 0;
           loop(MTY_NOBJ,
@@ -3869,6 +3909,11 @@ slider1 < 0.5 ? (
           // settle every standing bet BEFORE this note's walk runs,
           // so the flinch and the bonus shape the matching they earned
           mty_pred_check();
+          // the FAST VETO (Bryan): the immediate "I know this isn't
+          // me" -- opposite trajectory on the same note, or a note
+          // more than a full semitone outside the pattern's register.
+          // Structural, per-note, hard -- no learning needed.
+          mty_dir_veto(mty_move);
           // and the glance-band takes its note: pitch and when, for
           // the phrase-end contour
           ph_n < PH_MAX ? (
