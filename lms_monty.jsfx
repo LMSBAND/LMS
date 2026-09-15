@@ -3796,6 +3796,23 @@ slider1 < 0.5 ? (
       lv_acc = 0;
       lv_loud = max(p_lv, lv_loud * 0.995);
 
+      // THE TRANSIENT DETECTOR (Bryan: "notes smear, transients are
+      // points -- two free categories, and it fixes re-picked notes").
+      // An ATTACK is a sharp rise in hop RMS over its own recent
+      // envelope. When one fires mid-note -- the pitch never changed
+      // but the player struck again (tremolo, repeated eighths) -- it
+      // BREAKS THE HOLD, so the re-pick becomes a new proven note and
+      // its rhythm is finally seen (the pitch-only clock read it as
+      // one long note before). A pure broadband transient never holds
+      // pitch, so it makes no melodic node -- it stays a point, as it
+      // should. mty_trans flags it for the display.
+      mty_trans = p_lv > 1.7 * mty_lv_env && p_lv > 0.08 * lv_loud;
+      mty_lv_env += (p_lv - mty_lv_env) * (p_lv > mty_lv_env ? 0.5 : 0.15);
+      mty_trans ? (
+        mty_trans && sai_hold > 3 ? sai_hold = 0;   // re-pick = new note
+        mty_trans_at = mty_frames;
+      );
+
       mty_percept();
 
       // ROOM FRAMES ARE A HOLD (Bryan: "a correct id followed by
@@ -4618,6 +4635,14 @@ ghas ? (
   gfx_r = 0.38; gfx_g = 0.40; gfx_b = 0.44;
   gfx_x = gfx_w - 250; gfx_y = 6;
   gfx_drawstr("PITCH  --");
+);
+
+// the transient flash: an attack just fired -- a note struck, the
+// point that carries no smear
+mty_trans_at > 0 && mty_frames - mty_trans_at < 6 ? (
+  gfx_r = 1.0; gfx_g = 0.85; gfx_b = 0.40; gfx_a = 1;
+  gfx_x = gfx_w - 340; gfx_y = 6;
+  gfx_drawstr("* ATTACK");
 );
 
 // ============================================================================
