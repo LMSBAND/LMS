@@ -447,6 +447,10 @@ MTY_XPS    = 0.1 / 12;       // meters per semitone of pitch
 MTY_YPO    = 0.036;          // meters per octave of place (83 ch x 4 mm
                              // spanning ~9 octaves, the Python's scale)
 MTY_DEDUP  = 0.003;          // learning dedup radius, m (vibrato-safe)
+MTY_SAG    = 0.35;           // vote runs off a shared rail: each object
+                             // sags by how hard the OTHERS draw, so the
+                             // leader browns out the field (divisive
+                             // normalization / cortical gain pool). 0 = off
 MTY_R      = 0.008;          // displacement match radius, m (x tol scale).
                              // MEASURED, not guessed: at 0.015 (~1.8
                              // semitones of x) an off-by-a-semitone path
@@ -2535,7 +2539,7 @@ function mty_start_match() local(gap) (
   mw_ob = 0; mw_ni = 0; mw_active = 1;
 );
 
-function mty_verdict() local(ob, e, prov, provE, prov2, provE2) (
+function mty_verdict() local(ob, e, prov, provE, prov2, provE2, pool) (
   // REMEMBERED VETO (Bryan: "have I voted here before and lost?
   // pattern + location winner should make you more cautious next
   // time -- and remember who did it"). Evidence of PRESENCE grows;
@@ -2572,6 +2576,17 @@ function mty_verdict() local(ob, e, prov, provE, prov2, provE2) (
   // cautious veteran; absence of history is an advantage.
   mty_vbar = (play_state & 1) ?
     mty_barown(floor(beat_position / max(ts_num, 1))) : -1;
+  // THE SAG (Bryan: "compression on the vote via sag"). The vote runs
+  // off ONE shared rail, not per-object batteries. pool = the total
+  // draw; each object sags by how hard the OTHERS pull it down, so a
+  // strong leader browns the field out and an untrained low-draw scene
+  // leaves everyone near full voltage. Divisive normalization / the
+  // cortical gain pool -- and the electrical price of the shared supply.
+  pool = 0; ob = 0;
+  loop(MTY_NOBJ - 1,
+    mty_n[ob] > 0 ? pool += mty_E[ob] * (1 - slider11);
+    ob += 1;
+  );
   mty_best = -1; mty_sec = -1; mty_bestE = 0; mty_secE = 0;
   ob = 0;
   loop(MTY_NOBJ - 1,                       // the room ranks separately
@@ -2579,6 +2594,10 @@ function mty_verdict() local(ob, e, prov, provE, prov2, provE2) (
       e = mty_E[ob] * (1 - slider11);   // raw melody evidence
       mty_vbar >= 0 && ob != mty_vbar ?
         e *= 1 - min(mty_lost[ob * MTY_NOBJ + mty_vbar], 0.75);
+      // sag: divided by the rest of the pool's draw (this object's own
+      // draw excluded, so it can't sag itself)
+      MTY_SAG > 0 ?
+        e = e / (1 + MTY_SAG * max(pool - mty_E[ob] * (1 - slider11), 0));
       e > mty_bestE ? (
         mty_secE = mty_bestE; mty_sec = mty_best;
         mty_bestE = e; mty_best = ob;
@@ -2592,6 +2611,9 @@ function mty_verdict() local(ob, e, prov, provE, prov2, provE2) (
   // "that is the room", not a recognition -- and agreement WITH the
   // room is not dissent, so it can never cause TORN either.
   mty_bgE = mty_n[MTY_BG] > 0 ? mty_E[MTY_BG] * (1 - slider11) : 0;
+  // the room draws off the same rail: sag it by the whole object pool
+  // so its "is this just the room" comparison stays on level footing
+  MTY_SAG > 0 && mty_bgE > 0 ? mty_bgE = mty_bgE / (1 + MTY_SAG * pool);
   mty_bgwin = mty_bgE > 0.30 && mty_bgE >= 0.85 * mty_bestE;
 
   // THE RECENCY STACK (Bryan: "the most recent found object should
