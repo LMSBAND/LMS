@@ -1789,6 +1789,9 @@ function mty_clear(ob) local(i) (
   loop(MTY_BARS, mty_bar[i * MTY_NOBJ + ob] = 0; i += 1;);
   memset(mty_dir + ob * MTY_NMAX, 0, MTY_NMAX);
   memset(mty_varr + ob * MTY_NMAX, 0, MTY_NMAX);
+  memset(mty_diag + ob * MTY_NMAX, 0, MTY_NMAX);
+  memset(mty_phc + ob * MTY_NMAX, 0, MTY_NMAX);
+  memset(mty_phs + ob * MTY_NMAX, 0, MTY_NMAX);
   mty_taught[ob] = 0;
   mty_timbn[ob] = 0;
   memset(mty_timb + ob * TB, 0, TB);
@@ -2029,6 +2032,13 @@ function mty_learn(ob) local(nb, i, n, dx, dy, dz, best, bi, d2, h, k,
       nb[8] = nb[8] == MTY_ZNONE ? p_z : (nb[8] * h + p_z) / (h + 1);
     );
     nb[7] = h + 1;
+    // THE RAIL: fold this landing's beat-phase into the node's phase
+    // vector. Consistent beats build a long resultant (a rail anchor);
+    // scattered beats cancel to nothing (no rail here).
+    mty_pthok ? (
+      mty_phc[ob * MTY_NMAX + bi] += cos(mty_pth);
+      mty_phs[ob * MTY_NMAX + bi] += sin(mty_pth);
+    );
     li = bi;
   ) : (ob != MTY_BG && n > 0 && gpmin > 10 && mty_jump > 10) ? (
     // RANGE DISCIPLINE (Bryan, from the graphs: nodes strewn from C1
@@ -2083,6 +2093,9 @@ function mty_learn(ob) local(nb, i, n, dx, dy, dz, best, bi, d2, h, k,
     loop(4, nb[3 + k] = p_tim[k]; k += 1;);
     nb[7] = 1;
     nb[8] = p_z;
+    // THE RAIL: seed the node's phase vector (also resets a reused slot)
+    mty_phc[ob * MTY_NMAX + i] = mty_pthok ? cos(mty_pth) : 0;
+    mty_phs[ob * MTY_NMAX + i] = mty_pthok ? sin(mty_pth) : 0;
     li = i;
   );
   li;
@@ -2654,7 +2667,7 @@ function mty_verdict() local(ob, e, prov, provE, prov2, provE2, pool) (
 
 function mty_match_step(kmax) local(k, n, i, nb, fs, pred, tx, ty, tz,
                                     tzok, j, jb, dx, dy, dz, r2, ev, ob,
-                                    zw, ow, cand) (
+                                    zw, ow, cand, rlen, rdot) (
   r2 = MTY_R * slider13; r2 *= r2;
   zw = slider23 * MTY_ZS;
   ow = slider25;
@@ -2709,6 +2722,21 @@ function mty_match_step(kmax) local(k, n, i, nb, fs, pred, tx, ty, tz,
        && mty_diag[ob * MTY_NMAX + i] > 0 && mty_diag[ob * MTY_NMAX + i] < 0.9
        && nb[8] != MTY_ZNONE && p_z != MTY_ZNONE
        && abs(nb[8] - p_z) > 1.0) ? fs *= 0.35;
+      // THE RAIL + THE PRICE (Bryan: "the timeline is the rail... there's
+      // a fuckin price to pay"). A node with a tight phase vector is a
+      // rail anchor: it fires on a known beat. A note that hits it at the
+      // WRONG beat is off the rail and pays -- cut = PRICE*(L-dot)/(2h),
+      // which is PRICE * concentration * how-far-off-phase. dot uses the
+      // note's precomputed phase vector; L is the anchor's resultant.
+      // A phase-smeared node (short L) has no rail and charges ~nothing.
+      // The L cancels out of R*(1-align), so this is one dot + one sqrt.
+      (mty_pthok && slider23 > 0.3 && nb[7] >= 2) ? (
+        rdot = mty_pcos * mty_phc[ob * MTY_NMAX + i]
+             + mty_psin * mty_phs[ob * MTY_NMAX + i];
+        rlen = sqrt(mty_phc[ob * MTY_NMAX + i] * mty_phc[ob * MTY_NMAX + i]
+                  + mty_phs[ob * MTY_NMAX + i] * mty_phs[ob * MTY_NMAX + i]);
+        fs *= 1 - 0.6 * (rlen - rdot) / (2 * nb[7]);
+      );
       mw_seed ? (
         // recalled hard: in unclaimed territory a fresh hypothesis
         // starts warm for the recently-heard -- and cools to honest
@@ -2832,6 +2860,8 @@ function mty_remove(ob, r) local(n, k, b, nb1, nb2) (
     mty_varr[ob * MTY_NMAX + r] = mty_varr[ob * MTY_NMAX + n];
     mty_ev[ob * MTY_NMAX + r]   = mty_ev[ob * MTY_NMAX + n];
     mty_diag[ob * MTY_NMAX + r] = mty_diag[ob * MTY_NMAX + n];
+    mty_phc[ob * MTY_NMAX + r]  = mty_phc[ob * MTY_NMAX + n];
+    mty_phs[ob * MTY_NMAX + r]  = mty_phs[ob * MTY_NMAX + n];
     mty_lastn[ob] == n ? mty_lastn[ob] = r;
   );
   k = 0;
@@ -2844,6 +2874,8 @@ function mty_remove(ob, r) local(n, k, b, nb1, nb2) (
   mty_varr[ob * MTY_NMAX + n] = 0;
   mty_ev[ob * MTY_NMAX + n] = 0;
   mty_diag[ob * MTY_NMAX + n] = 0;
+  mty_phc[ob * MTY_NMAX + n] = 0;
+  mty_phs[ob * MTY_NMAX + n] = 0;
   mty_lastn[ob] == r ? mty_lastn[ob] = -1;
   mty_n[ob] = n;
 );
@@ -2947,6 +2979,10 @@ function mty_sleep() local(ob, i, j, k, nb, jb, dx, dy, r2, h, rc2) (
               // player needs survives as door width, not as node copies
               mty_varr[ob * MTY_NMAX + i] =
                 max(mty_varr[ob * MTY_NMAX + i], abs(nb[0] - jb[0]));
+              // the rail: twins' phase vectors ADD (both accumulations
+              // of the same beat combine into one stronger anchor)
+              mty_phc[ob * MTY_NMAX + i] += mty_phc[ob * MTY_NMAX + j];
+              mty_phs[ob * MTY_NMAX + i] += mty_phs[ob * MTY_NMAX + j];
             );
             mty_remove(ob, j);        // j is now a different node; recheck
           ) : j += 1;
@@ -3027,6 +3063,11 @@ function mty_grip(ob) local(i, li, prev, k, nb, pren) (
     p_tim[2] = ph_buf[i * PH_STR + 6];
     p_tim[3] = ph_buf[i * PH_STR + 7];
     p_z     = ph_buf[i * PH_STR + 8];
+    // the rail: replay this note's real beat-phase so grip-absorbed
+    // nodes anchor to the beat they were actually played on
+    mty_pth = ph_buf[i * PH_STR + 9];
+    mty_pthok = mty_pth >= 0;
+    mty_pthok ? (mty_pcos = cos(mty_pth); mty_psin = sin(mty_pth));
     p_x = -p_m * MTY_XPS; p_y = p_place * MTY_YPO;
     mty_jump = i > 0 ? abs(p_m - ph_buf[(i - 1) * PH_STR]) : 0;
     pren = mty_n[ob];
@@ -3514,6 +3555,12 @@ mty_diag = mty_vetoed + MTY_NOBJ;     // [ob*NMAX+node] diagnostic weight,
                                       // set by SLEEP. 0 = neutral (read as
                                       // 1); >1 = a tell; ~0.05 = ghost.
 mty_ctmp = mty_diag + MTY_NOBJ * MTY_NMAX;  // [NMAX] contrast scratch
+// THE RAIL: each node's beat-phase as an accumulated UNIT VECTOR, so
+// the resultant ANGLE is the mean phase-in-bar and its LENGTH/hits is
+// the concentration -- how reliably the node fires on that beat. A
+// tight node is a rail anchor; a phase-smeared node has no rail.
+mty_phc = mty_ctmp + MTY_NMAX;              // [ob*NMAX+node] sum cos(phase)
+mty_phs = mty_phc + MTY_NOBJ * MTY_NMAX;    // [ob*NMAX+node] sum sin(phase)
 
 // Read the two leaks off the raw NAP for the current frame. Timbre is
 // harmonic-normalized (pitch-invariant); touch is the low CF energy,
@@ -4131,6 +4178,7 @@ slider1 < 0.5 ? (
             ph_buf[ph_n * PH_STR + 6] = p_tim[2];
             ph_buf[ph_n * PH_STR + 7] = p_tim[3];
             ph_buf[ph_n * PH_STR + 8] = p_z;
+            ph_buf[ph_n * PH_STR + 9] = mty_pthok ? mty_pth : -1;  // rail phase
             ph_n += 1;
             mty_ct_live();       // the phrase bet settles as it unfolds
             // a full buffer IS a phrase end -- without this, a
@@ -4142,6 +4190,16 @@ slider1 < 0.5 ? (
           slider15 >= 1 && slider15 < 1 + MTY_BG ? ph_armed = slider15 - 1;
         );
         p_z = mty_curz;
+        // THE RAIL: this note's beat-phase within the bar, as an angle.
+        // REAPER hands us the beat grid for free -- grab it. Valid only
+        // while the transport runs and the meter is known; otherwise
+        // the rail has no reference and abstains (mty_pthok = 0).
+        mty_pthok = (play_state & 1) && ts_num > 0;
+        mty_pthok ? (
+          mty_pth =
+            2 * $pi * (beat_position / ts_num - floor(beat_position / ts_num));
+          mty_pcos = cos(mty_pth); mty_psin = sin(mty_pth);
+        );
 
         mty_trail[(mty_ti % MTY_TRAILN) * 3]     = p_m;
         mty_trail[(mty_ti % MTY_TRAILN) * 3 + 1] = p_place;
