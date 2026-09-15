@@ -174,13 +174,17 @@ local function ioi_str(z)
   return string.format("%4.2fx", 2 ^ z)
 end
 
+-- MONTY 2 removed sliders 16-20 (lesions), so REAPER compacted the
+-- parameter list: sliders 21+ shifted DOWN 5 positions. The value is
+-- {slider name, its current param index}.
 local SLIDER_NAMES = {
-  [11] = "path memory", [12] = "pitch weight", [13] = "tolerance",
-  [14] = "silence decay", [16] = "lesion band lo Hz", [17] = "lesion band hi Hz",
-  [18] = "lesion band type (0 dead / 1 efferent)", [19] = "OHC health",
-  [20] = "IHC tau scale", [21] = "timbre source (0 raw / 1 ear)",
-  [22] = "auto background", [23] = "time weight (log-IOI axis)",
-  [24] = "auto-discover", [25] = "order weight",
+  [11] = { "path memory", 10 }, [12] = { "pitch weight", 11 },
+  [13] = { "tolerance", 12 },   [14] = { "silence decay", 13 },
+  [21] = { "timbre source (0 raw / 1 ear)", 15 },
+  [22] = { "auto background", 16 },
+  [23] = { "time weight (log-IOI axis)", 17 },
+  [24] = { "auto-discover", 18 }, [25] = { "order weight", 19 },
+  [26] = { "attend to slot", 20 },
 }
 
 -- ---- report ----------------------------------------------------------------
@@ -255,10 +259,11 @@ local function export()
           out[#out + 1] = string.format("\n---\n\n# instance %d -- track: %s\n", found, trname)
 
           out[#out + 1] = "\nregime (the brain means nothing without it):\n```\n"
-          for si = 11, 25 do
-            if SLIDER_NAMES[si] then
-              local v = reaper.TrackFX_GetParam(tr, fx, si - 1)
-              out[#out + 1] = string.format("%-40s %g\n", SLIDER_NAMES[si], v)
+          for si = 11, 26 do
+            local sn = SLIDER_NAMES[si]
+            if sn then
+              local v = reaper.TrackFX_GetParam(tr, fx, sn[2])
+              out[#out + 1] = string.format("%-40s %g\n", sn[1], v)
             end
           end
           out[#out + 1] = "```\n"
