@@ -3666,6 +3666,20 @@ function mty_sense_match() local(ob, mtm, mtc, msp) (
   );
 );
 
+// ENSEMBLE PRESENCE -- Bryan's multi-focus. The mono pitch tracker
+// feeds only ONE object per frame (the loudest ridge), so melody
+// evidence alone lights only the drums in a mix. But the touch, space,
+// and timbre experts ALREADY score every object against the raw image
+// every frame, independent of that single ridge -- the felt low end,
+// the stereo image, the spectral color. So an instrument is PRESENT if
+// its OWN sense fingerprint matches the mix now, OR it's the melodic
+// winner. Each object reads the image for itself; the whole chord can
+// light instead of just the loudest thing. Score 0..1, by any cue.
+function mty_presE(ob) (
+  max(max(mty_E[ob] * (1 - slider11), mty_Etm[ob]),
+      max(mty_Etc[ob], mty_Esp[ob]));
+);
+
 
 
 
@@ -4702,7 +4716,7 @@ ghas ? (
     // ENSEMBLE: every present object stays bright (each is its own
     // detector); SOLO dims all but the one committed object.
     gdim = slider27 >= 0.5 ?
-             (gob == MTY_BG || mty_E[gob] * (1 - slider11) > 0.30 ? 1.0 : 0.28)
+             (gob == MTY_BG || mty_presE(gob) > 0.40 ? 1.0 : 0.28)
            : (gcommit >= 0 && gob != gcommit ? 0.28 : 1.0);
     gi = 0;
     loop(gn,
@@ -5033,7 +5047,7 @@ slider27 >= 0.5 ? (
   gfx_drawstr("MONTY   HEARING: ");
   gens = 0; gmr2 = 0;
   loop(MTY_NOBJ - 1,
-    mty_n[gmr2] > 0 && mty_E[gmr2] * (1 - slider11) > 0.30 ? (
+    mty_n[gmr2] > 0 && mty_presE(gmr2) > 0.40 ? (
       gens > 0 ? gfx_drawstr("  ");
       gfx_drawnumber(gmr2 + 1, 0);
       gens += 1;
@@ -5303,14 +5317,17 @@ loop(MTY_NOBJ,
     gfx_drawstr(gfoc ? "FOCUS" : "focus");
   );
 
-  // the evidence bar, normalized so a perfect steady match reads 100
-  gme = min(max(mty_E[gmr] * (1 - slider11), 0), 1);
+  // the evidence bar. SOLO shows melody evidence; ENSEMBLE shows the
+  // object's PRESENCE by any cue (melody OR its own senses), so a
+  // sense-detected instrument fills its bar even with no tracked note.
+  gme = slider27 >= 0.5 ? min(max(mty_presE(gmr), 0), 1)
+                        : min(max(mty_E[gmr] * (1 - slider11), 0), 1);
   gmbw = gfx_w - 196 - 60;
   ui_fill(184, gmyr + 2, gmbw, 11, 0.10, 0.10, 0.13);
   gme > 0 && mty_n[gmr] > 0 ? (
-    // ENSEMBLE: every present object (its own evidence over threshold)
-    // lights green on its own. SOLO: only the single winner is green.
-    (slider27 >= 0.5 ? gme > 0.30 : (gmr == mty_best && mty_bestE > 0.30)) ?
+    // ENSEMBLE: every present object lights green on its own. SOLO:
+    // only the single winner is green.
+    (slider27 >= 0.5 ? gme > 0.40 : (gmr == mty_best && mty_bestE > 0.30)) ?
       ui_fill(184, gmyr + 2, gmbw * gme, 11, 0.20, 0.62, 0.38)
     : ui_fill(184, gmyr + 2, gmbw * gme, 11, 0.24, 0.42, 0.58);
   );
