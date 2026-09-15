@@ -2597,6 +2597,19 @@ function mty_match_step(kmax) local(k, n, i, nb, fs, pred, tx, ty, tz,
       // matcher, never in the graph
       mty_tolx = (mw_nm && ob == mty_lock && mw_lockhot) ? 1.35 : 1;
       fs = mty_fs(nb);
+      // DIRECTION AT THE SOURCE (Bryan: "in 3 steps a walk-down should
+      // know a walk-up IS NOT MY GAME"). Up and down share every node,
+      // so a note only truly MATCHES a pattern if the move that
+      // reached it agrees with the pattern's direction here. Opposite
+      // move vs the node's habitual bearing = gut the feature score
+      // at the source, so the wrong-direction pattern gets almost no
+      // credit and crashes in a few notes. NOT order weight 1 (no
+      // exact edge required) -- just direction, robust to a wiggle,
+      // decisive on a sustained opposite. mw_dx = p_x - lp_x, and
+      // p_x = -pitch*XPS, so the pitch move is -mw_dx.
+      (!mw_seed && abs(mw_dx) > 0.003
+       && mty_dir[ob * MTY_NMAX + i] * (-mw_dx) < 0
+       && abs(mty_dir[ob * MTY_NMAX + i]) > 0.5) ? fs *= 0.15;
       mw_seed ? (
         // recalled hard: in unclaimed territory a fresh hypothesis
         // starts warm for the recently-heard -- and cools to honest
