@@ -2730,15 +2730,52 @@
       <a class="tldr-toggle" style="text-decoration:none;" href="https://github.com/LMSBAND/lms-rig/releases/latest/download/LMS-Rig-linux.tar.gz">LINUX</a>
     </div>
   </div>
+  <div style="color:#8f8f8f;font-size:0.8rem;line-height:1.6;max-width:640px;margin:0 auto 1.5rem;text-align:center;">
+    LMS Rig isn't signed with an Apple or Microsoft developer certificate (that costs money every year), so your computer will warn you the first time. That's normal for free software &mdash; the steps below tell it you trust this one. You only do this once.
+  </div>
   <div class="tldr-steps">
+
     <div class="tldr-step">
+      <div class="tldr-step-head"><div class="tldr-step-num">&#8984;</div><div class="tldr-step-title">MACOS</div></div>
       <div class="tldr-step-body">
-        <div class="substep"><div class="substep-arrow">mac</div><div>Unzip and drag <code>LMS Rig.app</code> to Applications. It isn't signed, so the first time: right-click &rarr; <strong>Open</strong> &rarr; <strong>Open</strong>. VST3: copy <code>LMS Rig.vst3</code> to <code>~/Library/Audio/Plug-Ins/VST3</code>. Universal: Intel and Apple Silicon.</div></div>
-        <div class="substep"><div class="substep-arrow">win</div><div>Unzip and run <code>LMS Rig.exe</code>. SmartScreen will warn: <strong>More info &rarr; Run anyway</strong>. VST3: copy <code>LMS Rig.vst3</code> to <code>C:\Program Files\Common Files\VST3</code>.</div></div>
-        <div class="substep"><div class="substep-arrow">linux</div><div>Extract and run <code>./install.sh</code> &mdash; app menu entry, <code>lms-rig</code> command, VST3 in <code>~/.vst3</code>. Pick <strong>JACK</strong> in the audio settings (PipeWire provides it).</div></div>
-        <div class="substep"><div class="substep-arrow">all</div><div>In the app: <strong>Options &rarr; Audio/MIDI Settings</strong>, pick your interface, and untick <strong>Mute audio input</strong>. Source: <a href="https://github.com/LMSBAND/lms-rig" target="_blank">github.com/LMSBAND/lms-rig</a> (AGPLv3).</div></div>
+        <div class="substep"><div class="substep-arrow">a.</div><div>Double-click <code>LMS-Rig-macos.zip</code> to unzip it. Drag <code>LMS Rig.app</code> into your <strong>Applications</strong> folder.</div></div>
+        <div class="substep"><div class="substep-arrow">b.</div><div>Double-click <strong>LMS Rig</strong>. macOS says it <em>&ldquo;can't be opened&rdquo;</em> or <em>&ldquo;Apple could not verify&hellip;&rdquo;</em> &mdash; click <strong>Done</strong> (not Move to Trash).</div></div>
+        <div class="substep"><div class="substep-arrow">c.</div><div>Open <strong>System Settings &rarr; Privacy &amp; Security</strong>, scroll down to <strong>Security</strong>. You'll see <em>&ldquo;LMS Rig was blocked&hellip;&rdquo;</em> &mdash; click <strong>Open Anyway</strong>, enter your password, then <strong>Open</strong>.</div></div>
+        <div class="substep"><div class="substep-arrow">d.</div><div>When it asks for <strong>microphone</strong> access, click <strong>Allow</strong> &mdash; that's how it hears your guitar through your audio interface.</div></div>
+        <div class="substep"><div class="substep-arrow">e.</div><div><strong>VST3 for your DAW:</strong> in Finder press <code>Cmd+Shift+G</code>, paste <code>~/Library/Audio/Plug-Ins/VST3</code>, and drag <code>LMS Rig.vst3</code> in. Then open <strong>Terminal</strong> and paste this so your DAW is allowed to load it:</div></div>
+        <div style="padding-left:1.5rem;margin:0.3rem 0 0.5rem;"><code>xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/VST3/LMS\ Rig.vst3</code></div>
+        <div class="substep"><div class="substep-arrow">f.</div><div>Rescan plugins in your DAW. Works on Intel and Apple Silicon Macs.</div></div>
+        <div class="tldr-warn"><div class="tldr-warn-icon">!</div><div>Older macOS (14 and earlier): right-click the app &rarr; <strong>Open</strong> &rarr; <strong>Open</strong> also works. On macOS 15+ only the <strong>Open Anyway</strong> button does.</div></div>
       </div>
     </div>
+
+    <div class="tldr-step">
+      <div class="tldr-step-head"><div class="tldr-step-num">&#8862;</div><div class="tldr-step-title">WINDOWS</div></div>
+      <div class="tldr-step-body">
+        <div class="substep"><div class="substep-arrow">a.</div><div>Before unzipping: right-click <code>LMS-Rig-windows.zip</code> &rarr; <strong>Properties</strong> &rarr; tick <strong>Unblock</strong> at the bottom &rarr; <strong>OK</strong>. Then right-click &rarr; <strong>Extract All</strong>.</div></div>
+        <div class="substep"><div class="substep-arrow">b.</div><div>Double-click <code>LMS Rig.exe</code>. If a blue <em>&ldquo;Windows protected your PC&rdquo;</em> box appears, click <strong>More info</strong> &rarr; <strong>Run anyway</strong>.</div></div>
+        <div class="substep"><div class="substep-arrow">c.</div><div><strong>VST3 for your DAW:</strong> copy the <code>LMS Rig.vst3</code> folder into <code>C:\Program Files\Common Files\VST3</code> (Windows will ask for admin permission), then rescan plugins in your DAW.</div></div>
+        <div class="substep"><div class="substep-arrow">d.</div><div>Use an <strong>ASIO</strong> driver if your interface has one &mdash; much lower latency than the Windows default.</div></div>
+      </div>
+    </div>
+
+    <div class="tldr-step">
+      <div class="tldr-step-head"><div class="tldr-step-num">&#9881;</div><div class="tldr-step-title">LINUX</div></div>
+      <div class="tldr-step-body">
+        <div class="substep"><div class="substep-arrow">a.</div><div>Extract <code>LMS-Rig-linux.tar.gz</code> and run <code>./install.sh</code> inside it &mdash; app menu entry, <code>lms-rig</code> command, VST3 in <code>~/.vst3</code>. No sudo.</div></div>
+        <div class="substep"><div class="substep-arrow">b.</div><div>Audio device type: <strong>JACK</strong> (PipeWire provides it). Buffer stuck at 1024? <code>pw-metadata -n settings 0 clock.force-quantum 128</code></div></div>
+      </div>
+    </div>
+
+    <div class="tldr-step">
+      <div class="tldr-step-head"><div class="tldr-step-num">&#9835;</div><div class="tldr-step-title">FIRST RUN (ALL)</div></div>
+      <div class="tldr-step-body">
+        <div class="substep"><div class="substep-arrow">a.</div><div><strong>Options &rarr; Audio/MIDI Settings</strong>: pick your audio interface for input and output.</div></div>
+        <div class="substep"><div class="substep-arrow">b.</div><div>Untick <strong>Mute audio input</strong> (it's on by default to stop feedback if you're on laptop speakers &mdash; use headphones or an interface).</div></div>
+        <div class="substep"><div class="substep-arrow">c.</div><div>Source code: <a href="https://github.com/LMSBAND/lms-rig" target="_blank">github.com/LMSBAND/lms-rig</a> (AGPLv3).</div></div>
+      </div>
+    </div>
+
   </div>
 </div>
 
