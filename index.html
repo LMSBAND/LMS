@@ -2716,6 +2716,32 @@
   </div><!-- /tldr-body -->
 </div>
 
+<!-- ============================================ -->
+<!-- LMS RIG: STANDALONE APP + VST3 (no REAPER) -->
+<!-- ============================================ -->
+<div class="tldr" id="lms-rig">
+  <div class="tldr-header">
+    <div class="tldr-badge">NO REAPER?</div>
+    <div class="tldr-title">LMS <span>RIG</span></div>
+    <div class="tldr-subtitle">Satan's Little Pedal Board &rarr; any of the 11 amp heads &rarr; a cab that stays put when you swap heads.<br>Standalone app you plug into and play, plus a VST3 for any DAW.</div>
+    <div style="display:flex;flex-wrap:wrap;gap:0.75rem;justify-content:center;margin-top:1.25rem;">
+      <a class="tldr-toggle" style="text-decoration:none;" href="https://github.com/LMSBAND/lms-rig/releases/latest/download/LMS-Rig-macos.zip">MACOS</a>
+      <a class="tldr-toggle" style="text-decoration:none;" href="https://github.com/LMSBAND/lms-rig/releases/latest/download/LMS-Rig-windows.zip">WINDOWS</a>
+      <a class="tldr-toggle" style="text-decoration:none;" href="https://github.com/LMSBAND/lms-rig/releases/latest/download/LMS-Rig-linux.tar.gz">LINUX</a>
+    </div>
+  </div>
+  <div class="tldr-steps">
+    <div class="tldr-step">
+      <div class="tldr-step-body">
+        <div class="substep"><div class="substep-arrow">mac</div><div>Unzip and drag <code>LMS Rig.app</code> to Applications. It isn't signed, so the first time: right-click &rarr; <strong>Open</strong> &rarr; <strong>Open</strong>. VST3: copy <code>LMS Rig.vst3</code> to <code>~/Library/Audio/Plug-Ins/VST3</code>. Universal: Intel and Apple Silicon.</div></div>
+        <div class="substep"><div class="substep-arrow">win</div><div>Unzip and run <code>LMS Rig.exe</code>. SmartScreen will warn: <strong>More info &rarr; Run anyway</strong>. VST3: copy <code>LMS Rig.vst3</code> to <code>C:\Program Files\Common Files\VST3</code>.</div></div>
+        <div class="substep"><div class="substep-arrow">linux</div><div>Extract and run <code>./install.sh</code> &mdash; app menu entry, <code>lms-rig</code> command, VST3 in <code>~/.vst3</code>. Pick <strong>JACK</strong> in the audio settings (PipeWire provides it).</div></div>
+        <div class="substep"><div class="substep-arrow">all</div><div>In the app: <strong>Options &rarr; Audio/MIDI Settings</strong>, pick your interface, and untick <strong>Mute audio input</strong>. Source: <a href="https://github.com/LMSBAND/lms-rig" target="_blank">github.com/LMSBAND/lms-rig</a> (AGPLv3).</div></div>
+      </div>
+    </div>
+  </div>
+</div>
+
 </div>
 <div class="lms-panel" id="tab-suite" role="tabpanel" aria-labelledby="tabbtn-suite">
 <!-- ============================================ -->
