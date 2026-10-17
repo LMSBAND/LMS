@@ -152,6 +152,10 @@
         <changelog>v8.0 &#8212; The peer-slot region no longer scales with type_id, and the type ceiling is gone with it. lms_bc_init addressed its slots as 100000 + type_id * 16384, reserving a private 16k region for every possible plugin type whether it used one or not: 622,592 addresses standing reserved for a single consumer, Smart Gate, which needs one region of 16,384. It was also a trap. Type 38 would have started 1 cell past the end of the declared region and type 42 would have landed inside G_ROOM_STATE, so registering one more plugin type was going to corrupt something far away with nothing to connect the two. lms_bc_init now takes the region base from its caller, the same shape Section 14 and Section 15 use, and the type id is only a stamp inside the slot so peers can tell each other apart. G_BROADCAST becomes G_GATE_PEERS at 16,384 cells; 606,208 addresses are freed and 116384..799999 is empty. A caller that passes no base still gets the gate region rather than addressing cell 0, and the default is assigned from the constant rather than written as a ternary, because a ternary reads as a runtime value and gmem_audit could then resolve none of the 58 accesses through it.</changelog>
         <source>https://raw.githubusercontent.com/LMSBAND/LMS/master/lms_core.jsfx-inc</source>
       </version>
+      <version name="8.1" author="LMS" time="2026-10-17T12:00:00Z">
+        <changelog>Spring reverb fix (all amps, RTW, Unholy Bowl): the diffusion stages were not true allpasses, giving a DC loop gain of 1.09, so the tail slowly built DC; now decays cleanly at the same wet level. Henge allpass fixed the same way. Pedal circuits rebuilt: MARMOT (real RAT gain network + LM308 bandwidth, ~25 dB less hiss), GREEN SIN (real Tube Screamer topology, bass no longer cut), HARDWARE INCOMPATIBLE (~30 dB hidden gain removed), DOA666 (ODB-3 gain up to ~50 dB, fundamentals now distort), 12 STEPPER (no longer triggers on the noise floor), ELEPHANT/PIPEWORKS (delay time glides, no clicks). Bar-based timeline helpers that survive meter changes. MONTY gmem bus registered.</changelog>
+        <source>https://raw.githubusercontent.com/LMSBAND/LMS/master/lms_core.jsfx-inc</source>
+      </version>
     </reapack>
     <reapack name="lms_reverb.jsfx" type="effect" desc="Density Reverb — Harmonic Room Physics">
       <version name="1.0" author="LMS" time="2026-03-16T00:00:00Z">
@@ -462,6 +466,10 @@
       </version>
       <version name="1.9" author="LMS" time="2026-07-27T09:00:00Z">
         <changelog>v1.9 &#8212; A source that leaves the room takes its delay line with it. band_wr only advances while a slot is active, so a dropped source&#39;s buffer kept its last 32768 samples indefinitely, and the taps read behind the write head &#8212; so the moment that slot came back the room played out audio from whenever it left, as held notes from an instrument that was not playing. The buffer, its write head and its level are cleared on the way out. Requires lms_core 7.8, which fixes the other half of the same symptom.</changelog>
+        <source>https://raw.githubusercontent.com/LMSBAND/LMS/master/lms_room.jsfx</source>
+      </version>
+      <version name="1.10" author="LMS" time="2026-10-17T12:00:00Z">
+        <changelog>Chains support and per-wall room cost; bar-based timing that survives meter changes.</changelog>
         <source>https://raw.githubusercontent.com/LMSBAND/LMS/master/lms_room.jsfx</source>
       </version>
     </reapack>
@@ -1901,6 +1909,10 @@
         <changelog>v3.3 &#8212; gmem address space documented and organised. lms_core.jsfx-inc now carries the one authoritative map of the shared global memory every LMS plugin writes into, and global region constants take a G_ prefix so they can be told apart from local memory at a glance &#8212; the two look identical in JSFX source and confusing them has already produced one wrong bug report. tools/gmem_audit.py resolves every gmem access back to its region and fails on anything undeclared. No address changed: all 481 resolvable accesses verified byte-identical before and after.</changelog>
         <source>https://raw.githubusercontent.com/LMSBAND/LMS/master/lms_drumbanger.jsfx</source>
       </version>
+      <version name="3.4" author="LMS" time="2026-10-17T12:00:00Z">
+        <changelog>Pattern switches are scheduled by beat, so Harmony Map changes land on the right beat across tracks with different PDC. Hot path made cheaper again.</changelog>
+        <source>https://raw.githubusercontent.com/LMSBAND/LMS/master/lms_drumbanger.jsfx</source>
+      </version>
     </reapack>
     <reapack name="lms_satans_pedalboard.jsfx" type="effect" desc="Satan's Little Helper — all the satanic minions required to achieve your darkest most twisted musical fantasy">
       <version name="1.0" author="LMS" time="2026-04-21T12:00:00Z">
@@ -1923,6 +1935,10 @@
         <changelog>Broadcast code removed — plugin is now a pure audio processor. Follow/steal/instance management handled entirely by LMS Plugin Manager via TrackFX_GetParam/SetParam.</changelog>
         <source>https://raw.githubusercontent.com/LMSBAND/LMS/master/lms_satans_pedalboard.jsfx</source>
       </version>
+      <version name="1.5" author="LMS" time="2026-10-17T12:00:00Z">
+        <changelog>Pedal circuit fixes (DSP in lms_core 8.1): MARMOT hiss down ~25 dB, GREEN SIN bass restored and Level now 0..1x, HARDWARE INCOMPATIBLE hidden gain removed, DOA666 real high-gain bass distortion, 12 STEPPER keeps dry per channel (guitar on L only no longer drops 6 dB) and stops crackling on the noise floor, ELEPHANT and PIPEWORKS knobs no longer click. Tuner buffer enlarged so 176.4/192 kHz no longer overwrites the spring reverb.</changelog>
+        <source>https://raw.githubusercontent.com/LMSBAND/LMS/master/lms_satans_pedalboard.jsfx</source>
+      </version>
     </reapack>
     <reapack name="lms_harmony_map.jsfx" type="effect" desc="LMS - Harmony Map — Timeline Chord Sequencer with Song Mode">
       <version name="1.0" author="LMS" time="2026-07-18T00:00:00Z">
@@ -1935,6 +1951,10 @@
       </version>
       <version name="1.2" author="LMS" time="2026-07-27T12:00:00Z">
         <changelog>v1.2 &#8212; Three gmem regions were writing over each other. The sequence drum mirror ran 64 cells from 960304, across the octave mirror at 960310 and the song command bus at 960330 &#8212; overwriting octaves every block and feeding drum numbers into the command opcode, where 9 means factory reset, which is why song presets misbehaved. The pattern structure mirror wrote 16 x 80 cells from 960400, ending 680 past the end of G_HARMONY_BUS with 320 of them on top of G_DRONE_BUS: from pattern 9 on, pattern step counts landed in the memory the drone voices read notes from, and played as notes nobody asked for. Drum mirror moved to +500, pattern structure to its own region at 975000. Key and mode changes sent from the manager now transpose and re-fit exactly as the plugin&#39;s own header controls do &#8212; both are functions now, called from both paths, where the manager path used to move the slider and leave every chord behind. The chord command bus keeps its step argument alive until both the root and quality handlers have read it; the root handler used to consume it, so filling an empty step put the root where you asked and the quality on step 1. And the connection map is published, so another view can draw the same suggestions rather than working them out again and drifting.</changelog>
+        <source>https://raw.githubusercontent.com/LMSBAND/LMS/master/lms_harmony_map.jsfx</source>
+      </version>
+      <version name="1.3" author="LMS" time="2026-10-17T12:00:00Z">
+        <changelog>Bars, not beats: the timeline survives time-signature changes instead of drifting after the first one. Pattern switches published with a target beat for DrumBanger.</changelog>
         <source>https://raw.githubusercontent.com/LMSBAND/LMS/master/lms_harmony_map.jsfx</source>
       </version>
     </reapack>
@@ -1965,10 +1985,18 @@
         <changelog>Initial release — NUUG 420 with Lyon's CARFAC cochlea where the Huovilainen ladder used to be. A ladder is 4 one-pole sections with global feedback; the cascade is 83 two-pole sections whose damping is zeta. Three things this filter does that no ladder can: cutoff is which tap you read rather than a coefficient, so envelope, LFO, keyboard tracking and audio-rate FM of the cutoff cost nothing and cannot destabilise the filter, ever; the slope is asymmetric because a cochlea's is, steep above and gentle below; and resonance has a landmark on it, 0-71% being the range a living cochlea uses (zeta 0.35 down to 0.10) and 71-100% being past biology toward self-oscillation. The BIO knob opens the hair cell and AGC so the filter's damping responds to how loud it is, scaling the resonance knob rather than replacing it; at BIO 0 the cascade is a static filter. Everything else is NUUG 420 untouched: PolyBLEP oscillators, unison, envelopes, LFO, glide, presets, effects, GUI. About 0.59% CPU on the 24-core-normalised column, mono. GPL-3.0; the cochlea section ports google/carfac, Apache-2.0, (c) Richard F. Lyon. See BIOMOOG.md.</changelog>
         <source>https://raw.githubusercontent.com/LMSBAND/LMS/master/lms_biomoog.jsfx</source>
       </version>
+      <version name="1.1" author="LMS" time="2026-10-17T12:00:00Z">
+        <changelog>Fix: the AGC could push the cascade unstable (self-oscillation) with BIO on or off; damping now clamped on both sides. One redundant pass removed.</changelog>
+        <source>https://raw.githubusercontent.com/LMSBAND/LMS/master/lms_biomoog.jsfx</source>
+      </version>
     </reapack>
     <reapack name="lms_biomoog_poly.jsfx" type="effect" desc="LMS BIOMOOG POLY — Poly Analog Synth, One Shared Membrane">
       <version name="1.0" author="LMS" time="2026-08-23T12:00:00Z">
         <changelog>Initial release — Lil Stinker with Lyon's CARFAC cochlea at both ladder sites, per-voice and mono. Every voice gets its OWN cascade, so every note keeps its own filter envelope and it still plays like a synth, but all eight cascades sum into ONE hair cell and ONE AGC whose damping feeds back to every voice. That matters because the AGC smooths its gain control along the cochlea as well as in time: loud channels turn their neighbours down, so in a chord the notes damp each other and a low root takes resonance away from the third above it, the way it does in your head. Give each voice its own AGC and that vanishes completely; the notes would be in separate ears. Oscillators, Multidrive, envelopes, LFO, voice allocation, presets, GUI and the Mono/Poly switch are Lil Stinker untouched. GPL-3.0; the cochlea section ports google/carfac, Apache-2.0, (c) Richard F. Lyon. See BIOMOOG.md.</changelog>
+        <source>https://raw.githubusercontent.com/LMSBAND/LMS/master/lms_biomoog_poly.jsfx</source>
+      </version>
+      <version name="1.1" author="LMS" time="2026-10-17T12:00:00Z">
+        <changelog>One shared cochlea for all voices instead of one per voice. NERVE output (Lyon's neural activity pattern) with a 0-100 Membrane/Nerve blend, plus hair-cell degradation. Idle synth no longer costs CPU when no notes are held.</changelog>
         <source>https://raw.githubusercontent.com/LMSBAND/LMS/master/lms_biomoog_poly.jsfx</source>
       </version>
     </reapack>
@@ -2245,6 +2273,10 @@
       </version>
       <version name="3.2" author="LMS" time="2026-07-27T14:00:00Z">
         <changelog>v3.2 &#8212; Song parts and the sequence are editable. The plugin has accepted every one of these edits all along &#8212; set field, add part, remove part, append to sequence, reorder, set drum, set octave &#8212; through a command bus this tab used for presets and nothing else, so the table sat here read-only telling you to go and open the plugin. Parts now carry type, number, pattern, repeats, per-part transpose and octave, with the row number selecting the part the plugin edits; the transpose in particular has been read by the plugin the whole time, which is how a chorus lifts, and nothing here ever set it. Sequence blocks are the controls: click selects, right-click removes, shift and alt move a block along, ctrl cycles its drum pattern, which shows in the block corner because the parts table can only ever show the first entry using a part. Values are read back from the plugin&#39;s own mirror rather than assumed, and edits queue one command at a time.</changelog>
+        <source main="main">https://raw.githubusercontent.com/LMSBAND/LMS/master/scripts/lms_manager.lua</source>
+      </version>
+      <version name="3.3" author="LMS" time="2026-10-17T12:00:00Z">
+        <changelog>Chains: save/apply a track's full FX chain as REAPER .RfxChain under FXChains/LMS. DrumBanger kit dropdown, subdivision controls, Open Pool button and a real pool rescan. MONTY panel (attend-to-slot, recognizer readout). Bar-based timeline.</changelog>
         <source main="main">https://raw.githubusercontent.com/LMSBAND/LMS/master/scripts/lms_manager.lua</source>
       </version>
     </reapack>
