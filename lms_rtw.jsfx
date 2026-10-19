@@ -25,7 +25,7 @@ slider15:0<-18,18,0.5>-High Shelf (dB)
 slider16:8000<2000,16000,100>-High Freq (Hz)
 slider17:0<0,1,1{Off,On}>-Compressor
 slider18:-18<-40,0,0.5>-Comp Threshold (dB)
-slider19:4<0,3,1{2:1,4:1,6:1,10:1}>-Comp Ratio
+slider19:1<0,3,1{2:1,4:1,6:1,10:1}>-Comp Ratio
 slider20:5<0.1,30,0.1>-Comp Attack (ms)
 slider21:100<10,1000,5>-Comp Release (ms)
 slider22:0<0,1,1{Off,On}>-Sidechain HPF
@@ -139,10 +139,8 @@ notice_show = 0;
     sc_hp.lms_bq_set_hp(slider23, 0.707);
   );
 
-  // Auto-release coefficients (SSL-style dual time constant)
+  // Auto-release (SSL-style dual time constant, lms_comp_proc_ar)
   auto_rel_on = slider24;
-  comp_rel_fast = exp(-1.0 / (0.050 * srate));  // 50ms — transient recovery
-  comp_rel_slow = exp(-1.0 / (0.600 * srate));  // 600ms — sustained compression
 
   // Comp makeup + mix
   comp_makeup = lms_db2lin(slider25);
@@ -210,8 +208,6 @@ sc_hpf_on ? (
 );
 
 auto_rel_on = slider24;
-comp_rel_fast = exp(-1.0 / (0.050 * srate));
-comp_rel_slow = exp(-1.0 / (0.600 * srate));
 
 comp_makeup = lms_db2lin(slider25);
 comp_mix = slider26 / 100;
@@ -395,32 +391,7 @@ gate_rel_coeff = exp(-1.0 / ((slider35 / 1000) * srate));
       sc_r = sc_hp.lms_bq_proc_r(sc_r);
     );
 
-    // Stereo-linked peak detection
-    det = max(abs(sc_l), abs(sc_r));
-    det_db = det > 0.0000001 ? 20 * log10(det) : -140;
-    over = det_db - comp.thresh;
-
-    // Gain computer
-    over > 0 ? (
-      target_gr = over - over / comp.ratio;
-    ) : (
-      target_gr = 0;
-    );
-
-    // Envelope follower with auto-release
-    target_gr > comp.env ? (
-      comp.env = comp.att * comp.env + (1 - comp.att) * target_gr;
-    ) : (
-      auto_rel_on ? (
-        rel_coeff = comp.env > 6 ? comp_rel_fast : comp_rel_slow;
-        comp.env = rel_coeff * comp.env + (1 - rel_coeff) * target_gr;
-      ) : (
-        comp.env = comp.rel * comp.env + (1 - comp.rel) * target_gr;
-      );
-    );
-
-    comp.gr = 10 ^ (-comp.env / 20);
-    comp.gr_db = comp.env;
+    comp.lms_comp_proc_ar(sc_l, sc_r, auto_rel_on);
     comp_gr_db = comp.gr_db;
 
     l *= comp.gr * comp_makeup;

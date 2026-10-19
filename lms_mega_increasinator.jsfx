@@ -1,7 +1,8 @@
-desc:LMS - MEGA INCREASINATOR (Auto-Makeup Brick-Wall Limiter)
-//tags: limiter maximizer mastering density
+desc:LMS - MEGA INCREASINATOR (FET / Opto / VCA Comps into a Brick-Wall Limiter)
+//tags: limiter maximizer mastering compressor density
 //author: LMS
-//version: 1.1
+//version: 2.0
+//changelog: v2.0 — every LMS comp circuit in one box: Big Krush FET, Silver 69 opto (and DrumBanger's lite cell), RTW VCA, in series ahead of the reactive EQ and the brick-wall. Opto Pre-Limit is now the opto's mix; the opto has its own switch and controls.
 //license: GPL-3.0
 filename:0,shakebot_logo.png
 
@@ -13,15 +14,95 @@ slider2:-0.3<-3,0,0.1>-Ceiling (dBFS)
 slider3:0<0,24,0.1>-Target Loudness (dB)
 slider4:50<1,500,1>-Release (ms)
 slider5:0<-24,0,0.1>-Gain Reduction (dB)
-slider6:0<0,100,1>-Opto Pre-Limit (%)
+slider6:100<0,100,1>-Opto Mix (%)
 slider7:0<0,7,1{Off,Clean,Loud,Open,Pop,Hardcore,Hip-Hop,Punk}>-EQ Profile
 slider8:100<0,200,1>-EQ Intensity (%)
 slider9:0<0,300,1>-Lo Crossover (Hz) [0=Off]
 
+// The comp stages, in signal order. Each is one of the suite's own circuits.
+// FET: KITTY KATS BIG KRUSH (lms_comp, fast, with its tape/tube drive)
+slider10:0<0,1,1{Off,On}>-FET
+slider11:-12<-40,0,0.5>-FET Threshold (dB)
+slider12:0<0,4,1{4:1,8:1,12:1,20:1,Nuke}>-FET Ratio
+slider13:0.5<0.05,20,0.05>-FET Attack (ms)
+slider14:250<50,2500,10>-FET Release (ms)
+slider15:0<-12,24,0.1>-FET Output (dB)
+slider16:0<0,2,1{Clean,Tape,Tube}>-FET Drive
+slider17:100<0,100,1>-FET Mix (%)
+// OPTO: Silver Sixty Nine's T4B cell; Drum is DrumBanger's feedforward lite cell
+slider18:0<0,1,1{Off,On}>-OPTO
+slider19:50<0,100,1>-Opto Peak Reduction (%)
+slider20:0<-12,24,0.1>-Opto Gain (dB)
+slider21:0<0,2,1{Compress,Limit,Drum}>-Opto Mode
+slider22:50<0,100,1>-Opto Emphasis (%)
+slider23:0<0,100,1>-Opto Warmth (%)
+// VCA: RTW's bus comp (auto release, sidechain HPF, parallel mix)
+slider24:0<0,1,1{Off,On}>-VCA
+slider25:-18<-40,0,0.5>-VCA Threshold (dB)
+slider26:1<0,4,1{1.5:1,2:1,4:1,6:1,10:1}>-VCA Ratio
+slider27:10<0.1,30,0.1>-VCA Attack (ms)
+slider28:300<10,1200,5>-VCA Release (ms)
+slider29:0<0,1,1{Off,On}>-VCA Auto Release
+slider30:0<0,500,1>-VCA SC HPF (Hz) [0=Off]
+slider31:0<0,24,0.5>-VCA Makeup (dB)
+slider32:100<0,100,1>-VCA Mix (%)
+
 @init
 
   lim.lms_lim_init();
+  fet.lms_comp_init();
+  fet_sat_l.lms_sat_warm_init();
+  fet_sat_r.lms_sat_warm_init();
   opto.lms_opto_init();
+  opto_lite.lms_opto_lite_init();
+  vca.lms_comp_init();
+  vca_sc.lms_bq_init();
+  vca_sc_hz = 0;
+
+  // Density of what reaches the reactive EQ. It used to borrow the opto's
+  // tracker, which tied the EQ to the opto; it has its own now.
+  eq_hd.lms_hd_init(250, 2000, 5000);
+
+  // Gain reduction per stage in dB (<= 0), for the meters here and in LMS Rig
+  m_fet_gr = 0; m_opto_gr = 0; m_vca_gr = 0; m_lim_gr = 0;
+
+  // Read every control. Called from @slider and @block (GFX edits don't
+  // trigger @slider).
+  function mega_params() (
+    in_gain = lms_db2lin(slider1);
+    lim.lms_lim_set(slider2, slider4);
+    target_boost = lms_db2lin(slider3);
+    eq_profile = slider7;
+    eq_intensity = slider8 / 100;
+    xover_freq = slider9;
+    xover_freq > 0 ? xover.lms_xover_set(xover_freq);
+
+    fet_on = slider10;
+    fet_ratio = slider12 == 0 ? 4 : slider12 == 1 ? 8 : slider12 == 2 ? 12 : slider12 == 3 ? 20 : 100;
+    fet.lms_comp_set(slider11, fet_ratio, slider13, slider14);
+    fet_out = lms_db2lin(slider15);
+    fet_drive = slider16;
+    fet_mix = slider17 / 100;
+
+    opto_on = slider18;
+    opto_mode = slider21;
+    opto_blend = slider6 / 100;
+    opto.lms_opto_set(slider19 / 100, opto_mode == 1, slider22 / 100, slider23 / 100);
+    opto_lite.lms_opto_lite_set(slider19 / 100);
+    opto_gain = lms_db2lin(slider20);
+    opto_warmth = slider23 / 100;
+
+    vca_on = slider24;
+    vca_ratio = slider26 == 0 ? 1.5 : slider26 == 1 ? 2 : slider26 == 2 ? 4 : slider26 == 3 ? 6 : 10;
+    vca.lms_comp_set(slider25, vca_ratio, slider27, slider28);
+    vca_auto = slider29;
+    slider30 != vca_sc_hz ? (
+      vca_sc_hz = slider30;
+      vca_sc_hz > 0 ? vca_sc.lms_bq_set_hp(vca_sc_hz, 0.707);
+    );
+    vca_makeup = lms_db2lin(slider31);
+    vca_mix = slider32 / 100;
+  );
   xover.lms_xover_init();
   xover_freq = 0;
 
@@ -115,8 +196,8 @@ slider9:0<0,300,1>-Lo Crossover (Hz) [0=Off]
   peak_decay = exp(-1 / (srate * 1.5));
 
   // ---- Density of the output ----
-  // The reactive EQ reads opto.hd, which only runs when the opto is engaged
-  // and reports on the signal BEFORE the brick-wall. This one is unconditional
+  // The reactive EQ reads eq_hd, which runs ahead of the EQ and reports on
+  // the signal BEFORE the brick-wall. This one is unconditional
   // and sits on the output, which is what "the density of what is leaving" means.
   out_hd.lms_hd_init(250, 2000, 5000);
 
@@ -167,39 +248,23 @@ slider9:0<0,300,1>-Lo Crossover (Hz) [0=Off]
 
 
 @slider
-  in_gain = lms_db2lin(slider1);
-  lim.lms_lim_set(slider2, slider4);
-  target_boost = lms_db2lin(slider3);
-  opto_blend = slider6 / 100;
-  opto_blend > 0.01 ? opto.lms_opto_set(opto_blend * 0.7, 0, 0.5, 0.0);
-  eq_profile = slider7;
-  eq_intensity = slider8 / 100;
-  xover_freq = slider9;
-  xover_freq > 0 ? xover.lms_xover_set(xover_freq);
+  mega_params();
 
 // ============================================================
 // @BLOCK — Broadcast, heartbeat, stale-check, follow, steal
 // ============================================================
 @block
 // ---- Recalculate from sliders (GFX changes don't trigger @slider) ----
-in_gain = lms_db2lin(slider1);
-lim.lms_lim_set(slider2, slider4);
-target_boost = lms_db2lin(slider3);
-opto_blend = slider6 / 100;
-opto_blend > 0.01 ? opto.lms_opto_set(opto_blend * 0.7, 0, 0.5, 0.0);
-eq_profile = slider7;
-eq_intensity = slider8 / 100;
-xover_freq = slider9;
-xover_freq > 0 ? xover.lms_xover_set(xover_freq);
+mega_params();
 
 // ---- Reactive EQ coefficient update (4-band + intensity) ----
-eq_profile > 0 && opto_blend > 0.01 ? (
+eq_profile > 0 ? (
   // Smooth density inputs to avoid jitter
   req_sm = 0.85;
-  req_lo_smooth  = req_lo_smooth  * req_sm + min(1.0, max(0.0, (opto.hd.density - 1.0) / 1.5)) * (1 - req_sm);
-  req_mid_smooth = req_mid_smooth * req_sm + min(1.0, max(0.0, opto.hd.mid_density)) * (1 - req_sm);
-  req_hi_smooth  = req_hi_smooth  * req_sm + min(1.0, max(0.0, opto.hd.hi_density)) * (1 - req_sm);
-  req_air_smooth = req_air_smooth * req_sm + min(1.0, max(0.0, opto.hd.air_density)) * (1 - req_sm);
+  req_lo_smooth  = req_lo_smooth  * req_sm + min(1.0, max(0.0, (eq_hd.density - 1.0) / 1.5)) * (1 - req_sm);
+  req_mid_smooth = req_mid_smooth * req_sm + min(1.0, max(0.0, eq_hd.mid_density)) * (1 - req_sm);
+  req_hi_smooth  = req_hi_smooth  * req_sm + min(1.0, max(0.0, eq_hd.hi_density)) * (1 - req_sm);
+  req_air_smooth = req_air_smooth * req_sm + min(1.0, max(0.0, eq_hd.air_density)) * (1 - req_sm);
 
   // Per-profile gain calculation (raw, before intensity)
   eq_profile == 1 ? (  // CLEAN — subtle, transparency-focused
@@ -267,7 +332,7 @@ eq_profile > 0 && opto_blend > 0.01 ? (
     req_air.lms_bq_set_hishelf(10000, 0, 0.707);
   );
 ) : (
-  // Off or opto not active: passthrough
+  // Off: passthrough
   req_lo_db = 0; req_mid_db = 0; req_hi_db = 0; req_air_db = 0;
   req_lo.lms_bq_set_loshelf(120, 0, 0.707);
   req_mid.lms_bq_set_peak(3000, 0, 1.2);
@@ -277,8 +342,8 @@ eq_profile > 0 && opto_blend > 0.01 ? (
 
 // ---- Program-dependent release ----
 // Dense material = faster release (less pumping), transient = slower (preserve dynamics)
-opto_blend > 0.01 ? (
-  density_rel_factor = max(0.3, min(1.0, 2.0 - opto.hd.density));
+opto_on ? (
+  density_rel_factor = max(0.3, min(1.0, 2.0 - eq_hd.density));
   adapted_release = slider4 * density_rel_factor;
   adapted_release = max(1, min(500, adapted_release));
   lim.lms_lim_set(slider2, adapted_release);
@@ -375,10 +440,8 @@ gmem[G_MEGA_BUS + 87] = lms_lin2db(i07.env); gmem[G_MEGA_BUS + 88] = lms_lin2db(
 gmem[G_MEGA_BUS + 89] = lms_lin2db(i09.env); gmem[G_MEGA_BUS + 90] = lms_lin2db(i10.env);
 gmem[G_MEGA_BUS + 91] = lms_lin2db(i11.env); gmem[G_MEGA_BUS + 92] = lms_lin2db(i12.env);
 
-// Reactive EQ state. It only runs with a profile chosen AND the opto engaged,
-// so the manager can say which of those is missing instead of just showing a
-// flat overlay and leaving you to guess why nothing is moving.
-gmem[G_MEGA_BUS + 14] = (eq_profile > 0 && opto_blend > 0.01) ? 1 : 0;
+// Reactive EQ state. It runs whenever a profile is chosen.
+gmem[G_MEGA_BUS + 14] = eq_profile > 0 ? 1 : 0;
 gmem[G_MEGA_BUS + 15] = eq_profile;
 gmem[G_MEGA_BUS + 16] = req_lo_db;
 gmem[G_MEGA_BUS + 17] = req_mid_db;
@@ -401,24 +464,84 @@ gmem[G_MEGA_BUS + 19] = req_air_db;
   l = spl0 * in_gain;
   r = spl1 * in_gain;
 
-  // Opto pre-limiter: smooth dynamics before the brick-wall
-  opto_blend > 0.01 ? (
+  // ---- Comp stages: FET -> OPTO -> VCA ----
+  // With the lo crossover set, the stages only see the band above it and the
+  // lows rejoin untouched afterwards.
+  (fet_on || opto_on || vca_on) ? (
     xover_freq > 0 ? (
       xover.lms_xover_proc(l, r);
-      opto.lms_opto_proc(xover.hi_l, xover.hi_r);
-      l = xover.lo_l + xover.hi_l * (1 - opto_blend) + (xover.hi_l * opto.gr) * opto_blend;
-      r = xover.lo_r + xover.hi_r * (1 - opto_blend) + (xover.hi_r * opto.gr) * opto_blend;
+      cl = xover.hi_l; cr = xover.hi_r;
     ) : (
-      opto.lms_opto_proc(l, r);
-      l = l * (1 - opto_blend) + (l * opto.gr) * opto_blend;
-      r = r * (1 - opto_blend) + (r * opto.gr) * opto_blend;
+      cl = l; cr = r;
     );
+
+    fet_on ? (
+      dl = cl; dr = cr;
+      fet_drive == 1 ? (
+        cl = fet_sat_l.lms_sat_tape(cl, 0.65, 0.0);
+        cr = fet_sat_r.lms_sat_tape(cr, 0.65, 0.0);
+      ) : fet_drive == 2 ? (
+        cl = fet_sat_l.lms_sat_hot(cl, 0.7, 0.0);
+        cr = fet_sat_r.lms_sat_hot(cr, 0.7, 0.0);
+      );
+      fet.lms_comp_proc(cl, cr);
+      cl *= fet.gr * fet_out;
+      cr *= fet.gr * fet_out;
+      cl = dl + fet_mix * (cl - dl);
+      cr = dr + fet_mix * (cr - dr);
+      m_fet_gr = -fet.gr_db;
+    ) : m_fet_gr = 0;
+
+    opto_on ? (
+      dl = cl; dr = cr;
+      opto_mode == 2 ? (
+        opto_lite.lms_opto_lite_proc(cl, cr);
+        opto_g = opto_lite.gr;
+        m_opto_gr = opto_lite.gr_db;
+      ) : (
+        opto_warmth > 0.01 ? (
+          cl = opto.sat_l.lms_sat_warm(cl, opto_warmth * 0.15, 0.0);
+          cr = opto.sat_r.lms_sat_warm(cr, opto_warmth * 0.15, 0.0);
+        );
+        opto.lms_opto_proc(cl, cr);
+        opto_g = opto.gr;
+        m_opto_gr = opto.gr_db;
+      );
+      cl *= opto_g * opto_gain;
+      cr *= opto_g * opto_gain;
+      cl = dl + opto_blend * (cl - dl);
+      cr = dr + opto_blend * (cr - dr);
+    ) : m_opto_gr = 0;
+
+    vca_on ? (
+      dl = cl; dr = cr;
+      vca_sc_hz > 0 ? (
+        vca.lms_comp_proc_ar(vca_sc.lms_bq_proc_l(cl), vca_sc.lms_bq_proc_r(cr), vca_auto);
+      ) : (
+        vca.lms_comp_proc_ar(cl, cr, vca_auto);
+      );
+      cl *= vca.gr * vca_makeup;
+      cr *= vca.gr * vca_makeup;
+      cl = dl + vca_mix * (cl - dl);
+      cr = dr + vca_mix * (cr - dr);
+      m_vca_gr = -vca.gr_db;
+    ) : m_vca_gr = 0;
+
+    xover_freq > 0 ? (
+      l = xover.lo_l + cl;
+      r = xover.lo_r + cr;
+    ) : (
+      l = cl; r = cr;
+    );
+  ) : (
+    m_fet_gr = 0; m_opto_gr = 0; m_vca_gr = 0;
   );
 
   // Reactive EQ: density-driven spectral shaping before brick-wall
   // Compensates for the spectral distortion heavy limiting causes:
   // bass mud, mid harshness, lost air
-  eq_profile > 0 && opto_blend > 0.01 ? (
+  (eq_profile > 0 || opto_on) ? eq_hd.lms_hd_proc((l + r) * 0.5);
+  eq_profile > 0 ? (
     l = req_lo.lms_bq_proc_l(l);   r = req_lo.lms_bq_proc_r(r);
     l = req_mid.lms_bq_proc_l(l);  r = req_mid.lms_bq_proc_r(r);
     l = req_hi.lms_bq_proc_l(l);   r = req_hi.lms_bq_proc_r(r);
@@ -438,6 +561,7 @@ gmem[G_MEGA_BUS + 19] = req_air_db;
 
   // Metering
   slider5 = lim.gr_meter;
+  m_lim_gr = lim.gr_meter;
 
   // ---- Output analysis (see @init) ----
   // Everything here reads spl0/spl1 and writes nothing back to them.
@@ -496,7 +620,7 @@ gmem[G_MEGA_BUS + 19] = req_air_db;
 // ============================================================
 // @GFX
 // ============================================================
-@gfx 560 390
+@gfx 560 620
 
 // ============================================================================
 //  SCALING
@@ -617,12 +741,12 @@ gfx_drawstr("MEGA INCREASINATOR");
 gfx_r = COL_DIM_R; gfx_g = COL_DIM_G; gfx_b = COL_DIM_B;
 gfx_setfont(1, "Arial", F_SMALL);
 gfx_x = logo_x + logo_w + floor(8 * S); gfx_y = floor(26 * S);
-gfx_drawstr("Auto-Makeup Brick-Wall Limiter");
+gfx_drawstr("FET / Opto / VCA into a Brick-Wall Limiter");
 
 // ============================================================================
 //  LEFT COLUMN: CONTROLS
 // ============================================================================
-ctrl_h = floor(218 * S);
+ctrl_h = floor(197 * S);
 lms_draw_panel(c1x, body_y, col_w, ctrl_h, "CONTROLS");
 cy = body_y + floor(26 * S);
 
@@ -646,11 +770,6 @@ _old = slider4; slider4 = draw_bar(c1x + pad, cy, col_w - pad2, bar_h, slider4, 
 slider4 != _old ? slider_automate(2^3);
 cy += bar_sp;
 
-// Opto Pre-Limit
-_old = slider6; slider6 = draw_bar(c1x + pad, cy, col_w - pad2, bar_h, slider6, 0, 100, "Opto %", 1);
-slider6 != _old ? slider_automate(2^5);
-cy += bar_sp;
-
 // EQ Profile selector (click to cycle)
 eq_sel_w = col_w - pad2;
 eq_sel_h = bar_h;
@@ -660,7 +779,7 @@ gfx_r = COL_BORDER_R; gfx_g = COL_BORDER_G; gfx_b = COL_BORDER_B;
 gfx_rect(c1x + pad, cy, eq_sel_w, 1); gfx_rect(c1x + pad, cy + eq_sel_h - 1, eq_sel_w, 1);
 gfx_rect(c1x + pad, cy, 1, eq_sel_h); gfx_rect(c1x + pad + eq_sel_w - 1, cy, 1, eq_sel_h);
 // Highlight bar when active
-eq_profile > 0 && opto_blend > 0.01 ? (
+eq_profile > 0 ? (
   gfx_r = COL_ACCENT_R * 0.25; gfx_g = COL_ACCENT_G * 0.25; gfx_b = COL_ACCENT_B * 0.15;
   gfx_rect(c1x + pad + 1, cy + 1, eq_sel_w - 2, eq_sel_h - 2);
 );
@@ -670,7 +789,7 @@ gfx_x = c1x + pad + floor(5 * S); gfx_y = cy + floor((eq_sel_h - F_LABEL) / 2);
 gfx_drawstr("EQ Profile");
 // Show current mode
 gfx_setfont(1, "Arial", F_SMALL);
-opto_blend > 0.01 ? (
+eq_profile > 0 ? (
   gfx_r = COL_ACCENT_R; gfx_g = COL_ACCENT_G; gfx_b = COL_ACCENT_B;
 ) : (
   gfx_r = COL_DIM_R; gfx_g = COL_DIM_G; gfx_b = COL_DIM_B;
@@ -715,7 +834,8 @@ slider9 != _old ? slider_automate(2^8);
 // ============================================================================
 
 // --- GR METER ---
-gr_panel_h = opto_blend > 0.01 ? floor(72 * S) : floor(60 * S);
+comps_on = fet_on || opto_on || vca_on;
+gr_panel_h = comps_on ? floor(72 * S) : floor(60 * S);
 lms_draw_panel(c2x, body_y, col_w, gr_panel_h, "GAIN REDUCTION");
 
 meter_x = c2x + pad;
@@ -754,18 +874,17 @@ gfx_drawstr(" dB");
 gfx_r = 0.25; gfx_g = 0.25; gfx_b = 0.3;
 gfx_rect(meter_x, meter_y, meter_w, meter_h, 0);
 
-// Opto GR indicator (only when opto is active)
-opto_blend > 0.01 ? (
+// Per-stage GR (only when a comp stage is in)
+comps_on ? (
   gfx_setfont(1, "Arial", F_TINY);
-  gfx_r = COL_ACCENT_R; gfx_g = COL_ACCENT_G; gfx_b = COL_ACCENT_B;
   gfx_x = meter_x; gfx_y = meter_y + meter_h + floor(2 * S);
-  gfx_drawstr("Opto: ");
-  gfx_drawnumber(opto.gr_db, 1);
-  gfx_drawstr(" dB");
+  gfx_r = COL_ACCENT_R; gfx_g = COL_ACCENT_G; gfx_b = COL_ACCENT_B;
+  fet_on ? (gfx_drawstr("FET "); gfx_drawnumber(m_fet_gr, 1); gfx_drawstr("  "));
+  opto_on ? (gfx_drawstr("Opto "); gfx_drawnumber(m_opto_gr, 1); gfx_drawstr("  "));
+  vca_on ? (gfx_drawstr("VCA "); gfx_drawnumber(m_vca_gr, 1); gfx_drawstr("  "));
   gfx_r = COL_DIM_R; gfx_g = COL_DIM_G; gfx_b = COL_DIM_B;
-  gfx_drawstr("   Wall: ");
+  gfx_drawstr("Wall ");
   gfx_drawnumber(lim.gr_meter, 1);
-  gfx_drawstr(" dB");
 );
 
 // --- LEVELS INFO ---
@@ -802,15 +921,14 @@ gfx_drawstr(" dBFS");
 density_y = levels_y + levels_h + gap;
 density_h = floor(72 * S);
 
-// Density source: opto internal tracker (live)
-opto_blend > 0.01 ? (
-  // Opto's internal 4-band density tracker — these are live, always moving
+// Density source: the reactive EQ's tracker (runs with a profile or the opto in)
+(eq_profile > 0 || opto_on) ? (
   // density is 1.0-2.5 overall; normalize to 0-1 for the bar
-  disp_lo = min(1, (opto.hd.density - 1.0) / 1.5);
-  disp_mid = opto.hd.mid_density;
-  disp_hi = opto.hd.hi_density;
-  disp_air = opto.hd.air_density;
-  lms_draw_panel(c2x, density_y, col_w, density_h, "DENSITY (OPTO)");
+  disp_lo = min(1, (eq_hd.density - 1.0) / 1.5);
+  disp_mid = eq_hd.mid_density;
+  disp_hi = eq_hd.hi_density;
+  disp_air = eq_hd.air_density;
+  lms_draw_panel(c2x, density_y, col_w, density_h, "DENSITY");
 ) : (
   disp_lo = 0; disp_mid = 0; disp_hi = 0; disp_air = 0;
   lms_draw_panel(c2x, density_y, col_w, density_h, "DENSITY STATE");
@@ -863,7 +981,7 @@ gfx_setfont(1, "Arial", F_TINY);
 status_x = d_bx + d_bar_w + floor(15 * S);
 status_y = density_y + floor(26 * S);
 
-opto_blend > 0.01 ? (
+opto_on && opto_mode < 2 ? (
   // Show opto photocell state
   gfx_r = COL_ACCENT_R; gfx_g = COL_ACCENT_G; gfx_b = COL_ACCENT_B;
   gfx_x = status_x; gfx_y = status_y;
@@ -887,7 +1005,7 @@ opto_blend > 0.01 ? (
 );
 
 // --- REACTIVE EQ STATUS (only when active) ---
-eq_profile > 0 && opto_blend > 0.01 ? (
+eq_profile > 0 ? (
   eq_status_y = density_y + density_h + gap;
   eq_status_h = floor(63 * S);
   lms_draw_panel(c2x, eq_status_y, col_w, eq_status_h, "REACTIVE EQ");
@@ -1001,6 +1119,109 @@ eq_profile > 0 && opto_blend > 0.01 ? (
   gfx_drawstr("ms");
 );
 
+
+// ============================================================================
+//  COMP STAGES: FET -> OPTO -> VCA (signal order, left to right)
+// ============================================================================
+st_y = floor(350 * S);
+st_h = floor(236 * S);
+st_w = floor((gfx_w - margin * 2 - gap * 2) / 3);
+st_bw = st_w - pad2;
+
+function stage_meter(sx, sy, sw, gr_db) local(mw) (
+  gfx_r = 0.08; gfx_g = 0.08; gfx_b = 0.10;
+  gfx_rect(sx, sy, sw, floor(6 * S));
+  mw = min(1, -gr_db / 24) * sw;
+  gfx_r = COL_ACCENT_R; gfx_g = COL_ACCENT_G; gfx_b = COL_ACCENT_B;
+  mw > 0 ? gfx_rect(sx + sw - mw, sy, mw, floor(6 * S));
+);
+
+// FET
+sx = margin;
+lms_draw_panel(sx, st_y, st_w, st_h, "FET");
+cy = st_y + floor(24 * S);
+_old = slider10; slider10 = lms_draw_toggle(sx + pad, cy, slider10, "In");
+slider10 != _old ? slider_automate(2^9);
+stage_meter(sx + floor(60 * S), cy + floor(5 * S), st_w - floor(60 * S) - pad, m_fet_gr);
+cy += bar_sp;
+_old = slider11; slider11 = draw_bar(sx + pad, cy, st_bw, bar_h, slider11, -40, 0, "Thresh", 1);
+slider11 != _old ? slider_automate(2^10);
+cy += bar_sp;
+_old = slider12; slider12 = lms_draw_mode_sel5(sx + pad, cy, st_bw, bar_h, slider12, 4, "Ratio", "4:1", "8:1", "12:1", "20:1", "Nuke");
+slider12 != _old ? slider_automate(2^11);
+cy += bar_sp;
+_old = slider13; slider13 = draw_bar(sx + pad, cy, st_bw, bar_h, slider13, 0.05, 20, "Attack", 1);
+slider13 != _old ? slider_automate(2^12);
+cy += bar_sp;
+_old = slider14; slider14 = draw_bar(sx + pad, cy, st_bw, bar_h, slider14, 50, 2500, "Release", 1);
+slider14 != _old ? slider_automate(2^13);
+cy += bar_sp;
+_old = slider15; slider15 = draw_bar(sx + pad, cy, st_bw, bar_h, slider15, -12, 24, "Output", 1);
+slider15 != _old ? slider_automate(2^14);
+cy += bar_sp;
+_old = slider16; slider16 = lms_draw_mode_sel4(sx + pad, cy, st_bw, bar_h, slider16, 2, "Drive", "Clean", "Tape", "Tube", "");
+slider16 != _old ? slider_automate(2^15);
+cy += bar_sp;
+_old = slider17; slider17 = draw_bar(sx + pad, cy, st_bw, bar_h, slider17, 0, 100, "Mix %", 1);
+slider17 != _old ? slider_automate(2^16);
+
+// OPTO
+sx = margin + st_w + gap;
+lms_draw_panel(sx, st_y, st_w, st_h, "OPTO");
+cy = st_y + floor(24 * S);
+_old = slider18; slider18 = lms_draw_toggle(sx + pad, cy, slider18, "In");
+slider18 != _old ? slider_automate(2^17);
+stage_meter(sx + floor(60 * S), cy + floor(5 * S), st_w - floor(60 * S) - pad, m_opto_gr);
+cy += bar_sp;
+_old = slider19; slider19 = draw_bar(sx + pad, cy, st_bw, bar_h, slider19, 0, 100, "Peak Red", 1);
+slider19 != _old ? slider_automate(2^18);
+cy += bar_sp;
+_old = slider20; slider20 = draw_bar(sx + pad, cy, st_bw, bar_h, slider20, -12, 24, "Gain", 1);
+slider20 != _old ? slider_automate(2^19);
+cy += bar_sp;
+_old = slider21; slider21 = lms_draw_mode_sel4(sx + pad, cy, st_bw, bar_h, slider21, 2, "Mode", "Comp", "Limit", "Drum", "");
+slider21 != _old ? slider_automate(2^20);
+cy += bar_sp;
+_old = slider22; slider22 = draw_bar(sx + pad, cy, st_bw, bar_h, slider22, 0, 100, "Emphasis", 1);
+slider22 != _old ? slider_automate(2^21);
+cy += bar_sp;
+_old = slider23; slider23 = draw_bar(sx + pad, cy, st_bw, bar_h, slider23, 0, 100, "Warmth", 1);
+slider23 != _old ? slider_automate(2^22);
+cy += bar_sp;
+_old = slider6; slider6 = draw_bar(sx + pad, cy, st_bw, bar_h, slider6, 0, 100, "Mix %", 1);
+slider6 != _old ? slider_automate(2^5);
+
+// VCA
+sx = margin + (st_w + gap) * 2;
+lms_draw_panel(sx, st_y, st_w, st_h, "VCA");
+cy = st_y + floor(24 * S);
+_old = slider24; slider24 = lms_draw_toggle(sx + pad, cy, slider24, "In");
+slider24 != _old ? slider_automate(2^23);
+stage_meter(sx + floor(60 * S), cy + floor(5 * S), st_w - floor(60 * S) - pad, m_vca_gr);
+cy += bar_sp;
+_old = slider25; slider25 = draw_bar(sx + pad, cy, st_bw, bar_h, slider25, -40, 0, "Thresh", 1);
+slider25 != _old ? slider_automate(2^24);
+cy += bar_sp;
+_old = slider26; slider26 = lms_draw_mode_sel5(sx + pad, cy, st_bw, bar_h, slider26, 4, "Ratio", "1.5:1", "2:1", "4:1", "6:1", "10:1");
+slider26 != _old ? slider_automate(2^25);
+cy += bar_sp;
+_old = slider27; slider27 = draw_bar(sx + pad, cy, st_bw, bar_h, slider27, 0.1, 30, "Attack", 1);
+slider27 != _old ? slider_automate(2^26);
+cy += bar_sp;
+_old = slider28; slider28 = draw_bar(sx + pad, cy, st_bw, bar_h, slider28, 10, 1200, "Release", 1);
+slider28 != _old ? slider_automate(2^27);
+cy += bar_sp;
+_old = slider29; slider29 = lms_draw_toggle(sx + pad, cy, slider29, "Auto Release");
+slider29 != _old ? slider_automate(2^28);
+cy += bar_sp;
+_old = slider30; slider30 = draw_bar(sx + pad, cy, st_bw, bar_h, slider30, 0, 500, "SC HPF", 1);
+slider30 != _old ? slider_automate(2^29);
+cy += bar_sp;
+_old = slider31; slider31 = draw_bar(sx + pad, cy, st_bw, bar_h, slider31, 0, 24, "Makeup", 1);
+slider31 != _old ? slider_automate(2^30);
+cy += bar_sp;
+_old = slider32; slider32 = draw_bar(sx + pad, cy, st_bw, bar_h, slider32, 0, 100, "Mix %", 1);
+slider32 != _old ? slider_automate(2^31);
 
 last_cap = mouse_cap;
 
