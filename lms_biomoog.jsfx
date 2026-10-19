@@ -1,4 +1,4 @@
-desc:BIOMOOG
+desc:BIONUUG
 //tags: synthesizer instrument mono cochlear-filter
 //author: LMS
 //license: GPL-3.0 (cochlea section ports google/carfac, Apache-2.0, (c) Richard F. Lyon)
@@ -11,7 +11,7 @@ options:gmem=DrumBanger
 options:maxmem=33554432
 
 // ============================================================================
-//  BIOMOOG — NUUG 420 with a cochlea where the ladder used to be
+//  BIONUUG — NUUG 420 with a cochlea where the ladder used to be
 // ============================================================================
 //  Everything here is NUUG420 except the filter. The oscillators, the
 //  envelopes, the LFO, the unison, the glide, the presets, the effects
@@ -960,7 +960,7 @@ function bm_agc_step() local(ch, stage, deepest, dec, base, dbase, abase, v) (
 // decay below its resting value, and 1 - bio*negative is greater than 1, which
 // multiplies zb_static past the q <= 0.995 margin bm_set_res leaves and puts
 // the poles outside the unit circle. The cascade then oscillates on its own
-// and goes to inf. One voice rarely swings far enough to get there; BIOMOOG
+// and goes to inf. One voice rarely swings far enough to get there; BIONUUG
 // POLY, summing eight membranes into one hair cell, gets there easily and is
 // where this was found. An AGC takes resonance away as things get loud and has
 // no business adding any, so 1 is the right ceiling either way.
@@ -2127,7 +2127,7 @@ body_y = floor(64 * S);
 gfx_r = COL_TITLE_R; gfx_g = COL_TITLE_G; gfx_b = COL_TITLE_B;
 gfx_setfont(1, "Arial", F_TITLE);
 gfx_x = logo_x + logo_w + floor(8 * S); gfx_y = floor(10 * S);
-gfx_drawstr("BIOMOOG");
+gfx_drawstr("BIONUUG");
 
 // Subtitle
 gfx_r = COL_DIM_R; gfx_g = COL_DIM_G; gfx_b = COL_DIM_B;
