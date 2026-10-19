@@ -31,6 +31,7 @@ slider10:80<20,500,1>-Sidechain HPF (Hz)
 slider11:0<0,4,1{Kick,Snare,Tom,OH,Room}>-Drum Type
 slider12:1<1,8,1>-Tom Distance (1=near snare)
 slider13:60<0,100,1>-Bleed Reject (%)
+slider17:45<0,100,1>-Spectral Separation (%)
 
 // Output
 slider14:0<-24,0,0.1>-Gate GR (dB)
@@ -59,13 +60,16 @@ slider15:100<0,100,1>-Mix (%)
   // Look-ahead delay buffer (stereo, max 20ms)
   // The sidechain sees the signal NOW, but audio output is delayed
   // so the gate decision happens BEFORE the audio arrives
-  LA_MAX = ceil(srate * 0.020);  // 20ms max
+  // 50ms of head room: in Drum mode the look-ahead has to be able to span one
+  // audio block, and a 2048-sample block at 48k is 43ms.
+  LA_MAX = ceil(srate * 0.050);
   LA_BUF_L = 850000;
   LA_BUF_R = 850000 + LA_MAX;
   memset(LA_BUF_L, 0, LA_MAX);
   memset(LA_BUF_R, 0, LA_MAX);
   la_pos = 0;
   la_samples = 0;
+  la_eff = 0;
 
   // Monotonic sample counter (synced across all instances in same audio thread)
   sample_clock = 0;
@@ -97,6 +101,39 @@ slider15:100<0,100,1>-Mix (%)
   STALE_BUF = 870000;
   memset(STALE_BUF, 0, 32);
   bc_stale_timer = 0;
+
+  // Peer onset observation, in OUR clock (no cross-instance clock sync needed).
+  // SEEN_SEQ holds the last transient sequence we read from each peer slot;
+  // SEEN_T is our sample_clock when that sequence last changed.
+  SEEN_SEQ = 871000;
+  SEEN_T = 872000;
+  memset(SEEN_SEQ, 0, 32);
+  memset(SEEN_T, 0, 32);
+  EXCL_WINDOW_MS = 0.150;   // how long a peer onset stays relevant as a masker
+
+  // Spectral signature of the loudest peer, snapshotted through ITS onset
+  peer_max_lo = 0;
+  peer_max_mid = 0;
+  peer_max_hi = 0;
+  peer_max_air = 0;
+  peer_max_fresh = 0;
+  spec_hold = 0;
+  SPEC_HOLD_MS = 0.015;   // keep the signature updating this long into the hit
+
+  // Peak hold advertised to peers
+  pk_env = 0;
+  pk_coeff = exp(-1 / (srate * 0.060));
+
+  // Deferred open decision (see THE ONE-BLOCK RACE in @sample)
+  pend_active = 0;
+  pend_timer = 0;
+  pend_hold = 0;
+  defer_samples = 0;
+  defer_late = 0;
+  spec_sep = 0.675;
+  gfx_spec_dist = 0;
+  gfx_ratio = 0;
+  gfx_peer_lvl = 0;
 
   // Phase correction delay buffer (stereo, max 10ms)
   PC_MAX = ceil(srate * 0.010);
@@ -201,6 +238,7 @@ slider15:100<0,100,1>-Mix (%)
   drum_type = slider11;
   tom_distance = slider12;
   bleed_reject = slider13 / 100;
+  spec_sep = (slider17 / 100) * 1.5;
   mix = slider15 / 100;
 
 // ============================================================
@@ -225,7 +263,21 @@ sc_hpf.lms_bq_set_hp(slider10, 0.707);
 drum_type = slider11;
 tom_distance = slider12;
 bleed_reject = slider13 / 100;
+spec_sep = (slider17 / 100) * 1.5;
 mix = slider15 / 100;
+
+// Cross-mic comparison is only meaningful once every peer has published this
+// block, which happens at the next block boundary. In Drum mode the look-ahead
+// is therefore stretched to cover one audio block whatever Pre-Open says — a
+// 5 ms pre-open under a 512-sample block decides on stale peer data and lets
+// every hit through, which is not a setting anyone should be able to pick by
+// accident. Single mode is untouched: nobody to wait for.
+la_eff = la_samples;
+mode == 1 && drum_type < 3 ? la_eff = max(la_samples, min(LA_MAX - 1, samplesblock));
+defer_samples = min(la_eff, samplesblock);
+defer_late = la_eff < samplesblock;
+pdc_delay = la_eff + pc_samples;
+pdc_top_ch = 2;
 
 
 // Claim a slot for multi-mic coordination
@@ -279,7 +331,12 @@ bc.bc_my_slot >= 0 ? (
   ebase = sb + 200;
   gmem[ebase + 0] = drum_type;
   gmem[ebase + 1] = tom_distance;
-  gmem[ebase + 2] = hd.env_total;
+  // Peak-hold, NOT hd.env_total. This is written in @block, before this block's
+  // audio runs, so a plain envelope advertises our level from before the hit —
+  // a peer comparing against it sees the noise floor and lets everything
+  // through. The peak hold carries the last hit's real height across the
+  // boundary, which is the number peers are actually asking for.
+  gmem[ebase + 2] = pk_env;
   gmem[ebase + 3] = hd.density;
   gmem[ebase + 4] = gate_gain > 0.5 ? 1 : 0;
   gmem[ebase + 5] = slider3;   // broadcast our threshold so peers can display it
@@ -310,6 +367,7 @@ mode == 1 ? (
   peer_max_env = 0;
   peer_owner_type = -1;
   peer_owner_dist = 0;
+  peer_max_fresh = 0;
 
   bc_scan = 0;
   loop(bc.BC_MAX_INST,
@@ -326,11 +384,25 @@ mode == 1 ? (
         p_dens = gmem[pbase + 3];
         p_open = gmem[pbase + 4];
 
-        // Track strongest peer
+        // Note when this peer last fired, timed on OUR clock. Their sample_clock
+        // only matches ours if both instances loaded together, so we watch the
+        // sequence counter change instead and stamp it ourselves.
+        p_seq_now = gmem[pbase + 9];
+        SEEN_SEQ[bc_scan] != p_seq_now ? (
+          SEEN_SEQ[bc_scan] = p_seq_now;
+          SEEN_T[bc_scan] = sample_clock;
+        );
+
+        // Track strongest peer + the spectral signature it broadcast at its onset
         p_env > peer_max_env ? (
           peer_max_env = p_env;
           peer_owner_type = p_type;
           peer_owner_dist = p_dist;
+          peer_max_lo = gmem[pbase + 13];
+          peer_max_mid = gmem[pbase + 14];
+          peer_max_hi = gmem[pbase + 15];
+          peer_max_air = gmem[pbase + 16];
+          peer_max_fresh = (sample_clock - SEEN_T[bc_scan]) < srate * EXCL_WINDOW_MS;
         );
 
         // OH auto-arm: if an OH sent a calibration request, arm ourselves
@@ -403,8 +475,8 @@ mode == 1 ? (
   // Write current sample into delay buffer
   LA_BUF_L[la_pos] = l;
   LA_BUF_R[la_pos] = r;
-  // Read the delayed sample (la_samples behind)
-  la_read = la_pos - la_samples;
+  // Read the delayed sample (la_eff behind)
+  la_read = la_pos - la_eff;
   la_read < 0 ? la_read += LA_MAX;
   la_l = LA_BUF_L[la_read];
   la_r = LA_BUF_R[la_read];
@@ -421,6 +493,15 @@ mode == 1 ? (
   tc_base_mid = tc_base_coeff * tc_base_mid + (1 - tc_base_coeff) * hd.env_mid;
   tc_base_hi = tc_base_coeff * tc_base_hi + (1 - tc_base_coeff) * hd.env_hi;
   tc_base_air = tc_base_coeff * tc_base_air + (1 - tc_base_coeff) * hd.env_air;
+
+  // Peak hold we advertise to peers — instant attack, slow enough decay that
+  // it survives the block boundary that separates a hit from the peers who
+  // need to know about it.
+  hd.env_total > pk_env ? (
+    pk_env = hd.env_total;
+  ) : (
+    pk_env = pk_coeff * pk_env;
+  );
 
   // Sidechain envelope (instant attack, smooth release)
   sc_abs = abs(sc_mono);
@@ -448,10 +529,38 @@ mode == 1 ? (
 
     has_transient = gate_env > effective_thresh;
 
-    // Cross-mic comparison + mutual exclusion
+    // ---- THE ONE-BLOCK RACE ----
+    // Peer state in gmem is always at least one block old: every instance
+    // broadcasts in @block, before it processes that block's samples. Bleed
+    // from a snare reaches this mic 1-2 ms after the snare's own onset, inside
+    // the same block, so at the instant we see the bleed the snare's onset has
+    // not been published yet — there is nothing to compare against and we would
+    // open on every hard hit.
+    //
+    // This is what the look-ahead is for. Audio is already delayed by
+    // la_samples, so hold the open decision for defer_samples and let the
+    // peer's onset land first. Nothing arrives late as long as Pre-Open covers
+    // one audio block; if it does not, defer_late tells the UI to say so.
+    has_transient ? (
+      !pend_active && gate_state == 0 ? (
+        pend_active = 1;
+        pend_timer = defer_samples;
+      );
+    ) : (
+      pend_active = 0;
+      pend_timer = 0;
+    );
+    pend_active && pend_timer > 0 ? pend_timer -= 1;
+    pend_hold = pend_active && pend_timer > 0;
+
+    // Cross-mic comparison + mutual exclusion.
+    // A peer only masks us while its own transient is recent — an old, decaying
+    // peer envelope must never hold this gate shut.
     excl_active = 0;
-    peer_count > 0 && has_transient ? (
-      my_env = max(0.0001, hd.env_total);
+    peer_count > 0 && has_transient && peer_max_fresh ? (
+      // Compare like with like: peers advertise their peak hold, so we weigh
+      // ours against it, not a bare envelope.
+      my_env = max(0.0001, pk_env);
       ratio = my_env / max(0.0001, peer_max_env);
 
       // Distance weighting for toms
@@ -462,20 +571,49 @@ mode == 1 ? (
         rej = bleed_reject;
       );
 
+      // How far our spectrum sits from the masking mic's spectrum at its onset.
+      // Bleed is a copy of the masker, so it reads near zero. A different drum
+      // struck at the same moment reads wide, however quiet it is.
+      spec_et = max(0.000001, hd.env_total);
+      spec_dist = abs(hd.env_lo / spec_et - peer_max_lo)
+                + abs(hd.env_mid / spec_et - peer_max_mid)
+                + abs(hd.env_hi / spec_et - peer_max_hi)
+                + abs(hd.env_air / spec_et - peer_max_air);
+      gfx_spec_dist = spec_dist;
+      gfx_ratio = ratio;
+      gfx_peer_lvl = peer_max_env;
+
       // Decision thresholds
       ratio > (1.0 - rej) ? (
+        // Loudest mic on this hit — plainly our own drum.
         gate_should_open = 1;
       ) : ratio > 0.5 * (1.0 - rej) ? (
-        gate_should_open = 1;
+        // AMBIGUOUS BAND. A dynamic drummer's soft tom under a hard snare and
+        // the snare's bleed into that same tom mic sit at the same level here,
+        // so level cannot separate them. Spectrum can.
+        gate_should_open = spec_dist > spec_sep;
+        gate_should_open ? 0 : (
+          excl_active = 1;
+          excl_by_type = peer_owner_type;
+          excl_ratio = ratio;
+        );
       ) : (
-        gate_should_open = 0;
-        excl_active = 1;
-        excl_by_type = peer_owner_type;
-        excl_ratio = ratio;
+        // Well below the masker. Still ours if the spectrum is clearly a
+        // different instrument — that is a ghost note, not bleed.
+        gate_should_open = spec_dist > spec_sep * 1.5;
+        gate_should_open ? 0 : (
+          excl_active = 1;
+          excl_by_type = peer_owner_type;
+          excl_ratio = ratio;
+        );
       );
     ) : (
       gate_should_open = has_transient;
     );
+
+    // Still inside the look-ahead window — the veto may not have arrived yet.
+    pend_hold ? gate_should_open = 0;
+
     gate_should_close = !gate_should_open && gate_env < effective_thresh * (1 - hysteresis_pct);
   );
 
@@ -490,11 +628,24 @@ mode == 1 ? (
       ts_sb = bc.G_BC_MY_REGION + bc.bc_my_slot * bc.BC_SLOT_SIZE + 200;
       gmem[ts_sb + 8] = sample_clock;
       gmem[ts_sb + 9] += 1;
-      gmem[ts_sb + 13] = hd.density;
-      gmem[ts_sb + 14] = hd.mid_density;
-      gmem[ts_sb + 15] = hd.hi_density;
-      gmem[ts_sb + 16] = hd.air_density;
       ts_cooldown = floor(srate * TS_COOLDOWN_MS);
+      spec_hold = floor(srate * SPEC_HOLD_MS);
+    );
+
+    // ---- SPECTRAL SIGNATURE BROADCAST (slots 13..16) ----
+    // Four band ratios taken from the fast envelopes, not the 30ms-smoothed
+    // density outputs — at the onset sample those smoothers still describe
+    // whatever came before the hit. Keep writing for SPEC_HOLD_MS so the
+    // signature matures into the body of the hit, then freeze it until the
+    // next onset. Peers read this frozen snapshot to recognise our drum.
+    spec_hold > 0 ? (
+      ts_sb = bc.G_BC_MY_REGION + bc.bc_my_slot * bc.BC_SLOT_SIZE + 200;
+      spec_et = max(0.000001, hd.env_total);
+      gmem[ts_sb + 13] = hd.env_lo / spec_et;
+      gmem[ts_sb + 14] = hd.env_mid / spec_et;
+      gmem[ts_sb + 15] = hd.env_hi / spec_et;
+      gmem[ts_sb + 16] = hd.env_air / spec_et;
+      spec_hold -= 1;
     );
 
     // ---- PHASE CALIBRATION MEASUREMENT (spectral-aware) ----
@@ -506,8 +657,8 @@ mode == 1 ? (
         oh_seq_now = gmem[oh_ebase + 9];
         oh_seq_now > cal_oh_seq ? (
           // OH fired — check spectral match before accepting
-          // density = env_total/env_lo (low = lo-dominant), mid/hi/air = band/total ratios
-          oh_dens = gmem[oh_ebase + 13];
+          // Slots 13..16 are band/total envelope ratios (lo, mid, hi, air)
+          oh_lo_r = gmem[oh_ebase + 13];
           oh_mid_r = gmem[oh_ebase + 14];
           oh_hi_r = gmem[oh_ebase + 15];
 
@@ -749,7 +900,7 @@ gfx_drawstr("Density-Aware Noise Gate");
 // ============================================================================
 //  LEFT COLUMN: CONTROLS
 // ============================================================================
-ctrl_h = mode == 1 ? floor(310 * S) : floor(265 * S);
+ctrl_h = mode == 1 ? floor(331 * S) : floor(265 * S);
 lms_draw_panel(c1x, body_y, col_w, ctrl_h, "CONTROLS");
 cy = body_y + floor(26 * S);
 
@@ -885,6 +1036,11 @@ mode == 1 ? (
   // Bleed Reject
   _old = slider13; slider13 = draw_bar(c1x + pad, cy, col_w - pad2, bar_h, slider13, 0, 100, "Bleed Rej %", 1);
   slider13 != _old ? slider_automate(2^12);
+  cy += bar_sp;
+
+  // Spectral Separation — how different from the masking mic we must sound
+  _old = slider17; slider17 = draw_bar(c1x + pad, cy, col_w - pad2, bar_h, slider17, 0, 100, "Spectral Sep %", 1);
+  slider17 != _old ? slider_automate(2^16);
   cy += bar_sp;
 
   // ---- PHASE CORRECTION SECTION ----
@@ -1231,7 +1387,7 @@ gfx_rect(c2x + pad, sc_meter_y + floor(22 * S), col_w - pad2, sc_meter_h, 0);
 mode == 1 ? (
   peer_panel_y = sc_meter_y + sc_meter_h + floor(22 * S) + gap;
   peer_rows = max(1, gfx_peer_count);
-  peer_panel_h = floor(22 * S) + peer_rows * floor(16 * S) + floor(8 * S);
+  peer_panel_h = floor(22 * S) + peer_rows * floor(16 * S) + floor(24 * S);
   lms_draw_panel(c2x, peer_panel_y, col_w, peer_panel_h, "DRUM PEERS");
 
   py = peer_panel_y + floor(26 * S);
@@ -1317,6 +1473,36 @@ mode == 1 ? (
 
     py += peer_row_h;
     pi += 1;
+  );
+
+  // Separation readout: how far our spectrum sat from the masking mic on the
+  // last contested hit, against the threshold that decision used. Bleed reads
+  // low, a drum of our own reads high — this is the number to tune Sep by.
+  gfx_setfont(1, "Arial", F_TINY);
+  gfx_x = c2x + pad + floor(4 * S); gfx_y = py;
+  gfx_r = COL_DIM_R; gfx_g = COL_DIM_G; gfx_b = COL_DIM_B;
+  gfx_drawstr("SEP ");
+  gfx_spec_dist > spec_sep ? (
+    gfx_r = COL_GREEN_R; gfx_g = COL_GREEN_G; gfx_b = COL_GREEN_B;
+  ) : (
+    gfx_r = 0.5; gfx_g = 0.15; gfx_b = 0.15;
+  );
+  gfx_drawnumber(gfx_spec_dist, 2);
+  gfx_r = COL_DIM_R; gfx_g = COL_DIM_G; gfx_b = COL_DIM_B;
+  gfx_drawstr(" / ");
+  gfx_drawnumber(spec_sep, 2);
+
+  // Level arbitration, the plain version of the question: how loud were we
+  // against the loudest peer on that hit. Under 1.0 means someone else owned it.
+  gfx_drawstr("   RATIO ");
+  gfx_drawnumber(gfx_ratio, 2);
+
+  // Pre-Open shorter than one audio block means a peer's onset can still land
+  // after we have had to decide. Raising Pre-Open fixes it.
+  defer_late ? (
+    gfx_x = c2x + col_w - floor(72 * S); gfx_y = py;
+    gfx_r = 0.9; gfx_g = 0.6; gfx_b = 0.1;
+    gfx_drawstr("PRE-OPEN < BLOCK");
   );
 );
 
