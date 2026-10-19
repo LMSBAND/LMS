@@ -49,8 +49,8 @@ Free, open source mixing tools for REAPER. 11 density-aware amp sims, 4 synths (
 | `lms_drumbanger.jsfx` | Sample-based drum machine + sequencer |
 | `lms_nuug420.jsfx` | NUUG 420 — analog mono synth (ladder filter, unison, chorus, delay) |
 | `lms_lil_stinker.jsfx` | Lil Stinker — analog mono/poly synth (ladder filter, Multidrive, 74 presets) |
-| `lms_biomoog.jsfx` | BIOMOOG — NUUG 420 with Lyon's CARFAC cochlea in place of the ladder (mono) |
-| `lms_biomoog_poly.jsfx` | BIOMOOG POLY — Lil Stinker with a cochlea per voice, summed into one shared hair cell and AGC |
+| `lms_biomoog.jsfx` | BIONUUG — NUUG 420 with Lyon's CARFAC cochlea in place of the ladder (mono) |
+| `lms_biomoog_poly.jsfx` | BIONUUG POLY — Lil Stinker with one cochlea for every note, plus tap spread, efferent lag, AGC-loudness routing, dead regions and a second ear |
 | `lms_drum_trigger.jsfx` | Audio-to-DrumBanger transient detector |
 
 **Channel Tools**
@@ -78,7 +78,7 @@ Free, open source mixing tools for REAPER. 11 density-aware amp sims, 4 synths (
 | `lms_carfac.jsfx` | CARFAC — Lyon's cochlear cascade as a measuring instrument, with a live cochleagram |
 | `lms_sai.jsfx` | CARFAC SAI — the same cochlea, plotted against lag instead of time. A pitched sound stands still as a ridge at 1/f0; noise does not. Audio passes through untouched |
 
-How the cochlear filter works, and why the poly version shares one hair cell: **[BIOMOOG.md](BIOMOOG.md)**.
+How the cochlear filter works, and why the poly version shares one hair cell: **[BIONUUG.md](BIONUUG.md)**.
 
 **Core**
 | Plugin | What it does |
