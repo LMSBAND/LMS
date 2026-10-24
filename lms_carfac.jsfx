@@ -2,6 +2,7 @@ desc:CARFAC CAR - cochlear cascade (Lyon), one sample at a time
 //tags: analysis cochlea carfac psychoacoustics
 //author: LMS / Smart Guys 2.0
 //license: Apache-2.0 (ports google/carfac, (c) Richard F. Lyon)
+options:gmem=DrumBanger
 
 // ============================================================================
 //  THE CASCADE, IN EEL2
@@ -66,6 +67,8 @@ slider8:500<50,5000,1>-Hair cell tau1_out (us) [cap1 depletion]
 slider9:20<-20,60,1>-Display gain (dB)
 slider10:2000<200,8000,50>-Display span (ms)
 slider11:-30<-60,12,1>-Monitor trim (dB) [the cascade has +24 dB of gain]
+slider12:0<0,1,1{Left (spl0),Mid ((L+R)/2)}>-Input
+slider13:1<0,1,1{Off,On (publish NAP+BM rows on the gmem bus)}>-Share ear
 
 in_pin:input
 out_pin:cascade
@@ -755,11 +758,47 @@ function ui_toggle(tx, ty, tw, th, on) (
   ui_border(tx, ty, tw, th);
 );
 
+// ---- THE SHARED EAR BUS ----
+// Three plugins in LMS Ear each used to run this same cascade on the
+// same input -- measured 46% (here) + 87% (SAI) + 84% (Monty) of real
+// time at 48k, which is why the rig stuttered. The cascade is computed
+// ONCE now, here, and every sample's NAP and BM rows go out on gmem;
+// lms_sai and lms_monty read their ear from the bus when it is live and
+// run their own only when it is not (REAPER, this stage bypassed).
+//
+// Layout, owned here, mirrored verbatim in the readers:
+//   EAR_BUS+0   magic           +1 n_ch          +2 srate
+//   EAR_BUS+3   erb_per_step    +4 generation    +5 end-of-block write count
+//   EAR_BUS+16  pole_freqs[n_ch]
+//   EAR_DATA    ring of EAR_RING slots, one per sample, EAR_STRIDE wide:
+//               NAP[0..MAX_CH) then BM[0..MAX_CH)
+// The host runs this stage to the end of its block BEFORE it starts the
+// readers, so the +5 stamp is the one handoff: a reader starts its block
+// at stamp - samplesblock and walks forward.
+EAR_BUS    = 1000000;
+EAR_MAGIC  = 8311;
+EAR_RING   = 8192;
+EAR_STRIDE = 2 * MAX_CH;
+EAR_DATA   = EAR_BUS + 1024;
+ear_w = 0;
+ear_bk = 0;
+
+function ear_publish_header() local(ch) (
+  gmem[EAR_BUS + 1] = n_ch;
+  gmem[EAR_BUS + 2] = srate;
+  gmem[EAR_BUS + 3] = erb_per_step;
+  ch = 0;
+  loop(n_ch, gmem[EAR_BUS + 16 + ch] = pole_freqs[ch]; ch += 1;);
+  gmem[EAR_BUS + 4] += 1;            // generation: readers re-adopt the ladder
+  gmem[EAR_BUS] = EAR_MAGIC;
+);
+
 build_poles();
 design();
 design_ihc();
 design_agc();
 car_reset();
+ear_publish_header();
 
 // Which stage sits at the polarity corner. Drawn as a line, because the
 // corner is a PLACE on the membrane and not just a number in a table.
@@ -819,6 +858,9 @@ g_trim = 1;
   car_reset();
 );
 
+@block
+ear_bk = 0;
+
 @sample
 
 // Derived here rather than in @slider, and re-derived only on change.
@@ -836,12 +878,26 @@ slider10 != g_span_ms ? (
 gtap = slider4 < 0.5 ? s_nap : s_out;
 
 slider3 < 0.5 ? (
-  car_step(spl0);
+  car_step(slider12 >= 0.5 ? (spl0 + spl1) * 0.5 : spl0);
   ihc_step();
 
   // The loop closes here, and only when stage 0 actually updated --
   // once every 8 samples, not every sample.
   slider5 >= 0.5 ? 0 : (agc_step() ? close_agc_loop(););
+
+  // ---- the shared ear bus: this sample's rows out ----
+  slider13 >= 0.5 ? (
+    ear_slot = EAR_DATA + (ear_w % EAR_RING) * EAR_STRIDE;
+    ch = 0;
+    loop(n_ch,
+      gmem[ear_slot + ch] = s_nap[ch];
+      gmem[ear_slot + MAX_CH + ch] = s_out[ch];
+      ch += 1;
+    );
+    ear_w += 1;
+    ear_bk += 1;
+    ear_bk >= samplesblock ? gmem[EAR_BUS + 5] = ear_w;
+  );
 
   // ---- cochleagram feed ----
   // Averaged down to one column every g_spc samples. Rectified because

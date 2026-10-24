@@ -325,6 +325,7 @@ slider27:0<0,1,1{Solo verdict (one winner),Ensemble (all present)}>Recognition m
 // bus. Supervision from a sibling ear instead of a human. Then mute the
 // teachers: if the master still finds it, it learned the signature.
 slider28:0<0,1,1{Off,On (learn buried, taught by stem siblings)}>Supervised by stems
+slider29:1<0,1,1{Own cochlea,Shared (LMS Ear bus when live)}>Ear source
 
 // (contrast object retired in the cleanup -- it was a workaround from
 // before the second ear; space separates instruments now.)
@@ -3910,6 +3911,54 @@ function mty_col(i, a) (
 // O(n_ch), it halves the entire audio-thread cost. The picture loses
 // vertical resolution and the AGC couples a little more coarsely;
 // nothing else changes, and n_ch stays DERIVED, never chosen.
+// ---- THE SHARED EAR ----
+// In LMS Ear, lms_carfac.jsfx runs the cochlea once and publishes every
+// sample's NAP and BM rows on the gmem bus below (layout owned there).
+// When that bus is live -- its end-of-block stamp moved since our last
+// block -- and the slider says so, the ear is READ from the bus instead
+// of run: the same arithmetic, computed once instead of three times.
+// If the bus is silent (REAPER, bypassed cochlea, no publisher) the own
+// cascade runs exactly as before.
+EAR_BUS    = 1000000;
+EAR_MAGIC  = 8311;
+EAR_RING   = 8192;
+EAR_STRIDE = 2 * MAX_CH;
+EAR_DATA   = EAR_BUS + 1024;
+ear_use = 0;
+ear_rd = 0;
+ear_last_end = -1;
+ear_gen = -1;
+
+// One sample of ear off the bus: what ear_step would have left behind.
+function ear_read(use_nap) local(slot, ch, napv, v) (
+  slot = EAR_DATA + (ear_rd % EAR_RING) * EAR_STRIDE;
+  ch = 0;
+  loop(n_ch,
+    napv = gmem[slot + ch];
+    v    = gmem[slot + MAX_CH + ch];
+    s_nap[ch] = napv;
+    s_out[ch] = v;
+    nap_acc[ch] += napv;
+    sai_ib[ch * sai_ring + sai_wp] = max(use_nap ? napv : v, 0);
+    ch += 1;
+  );
+  ear_rd += 1;
+);
+
+// Follow the publisher's design: its channel count and pole ladder are
+// the truth once its rows are what we read. Called where a density
+// click would rebuild, i.e. at a frame boundary; sai_design() follows.
+function ear_adopt() local(ch) (
+  ear_gen = gmem[EAR_BUS + 4];
+  n_ch = gmem[EAR_BUS + 1];
+  erb_per_step = gmem[EAR_BUS + 3];
+  sai_q_ev = erb_per_step >= 0.75 ? 0.20 : 0.25;
+  sai_q_mt = erb_per_step >= 0.75 ? 0.20 : 0.15;
+  ch = 0;
+  loop(n_ch, pole_freqs[ch] = gmem[EAR_BUS + 16 + ch]; ch += 1;);
+  sai_alloc();
+);
+
 erb_per_step = slider10 >= 0.5 ? 1.0 : 0.5;
 sai_q_ev = slider10 >= 0.5 ? 0.20 : 0.25;
 sai_q_mt = slider10 >= 0.5 ? 0.20 : 0.15;
@@ -4003,6 +4052,20 @@ sai_last_dens = slider10;
 // flag, let the audio thread rebuild at a frame boundary.
 
 
+@block
+// Once a block: is the bus live? Live = its end stamp moved since we
+// last looked, which means the cochlea stage ran and is a block ahead.
+ear_prev = ear_use;
+ear_use = slider29 >= 0.5 && gmem[EAR_BUS] == EAR_MAGIC
+          && gmem[EAR_BUS + 2] == srate && gmem[EAR_BUS + 5] != ear_last_end;
+ear_use ? (
+  ear_last_end = gmem[EAR_BUS + 5];
+  ear_rd = max(ear_last_end - samplesblock, 0);
+  gmem[EAR_BUS + 4] != ear_gen ? sai_dirty = 1;      // adopt at the next frame
+) : ear_prev ? (
+  erb_per_step = -1; ear_gen = -1; sai_dirty = 1;    // bus went quiet: rebuild own ear
+);
+
 @sample
 
 // spl0 and spl1 are never written. The ear is a TAP -- what comes out of
@@ -4024,7 +4087,7 @@ slider1 < 0.5 ? (
   // would happily strobe on troughs -- half the strobes landing half a
   // period out, which is exactly the octave error the SAI exists not
   // to make.
-  ear_step((spl0 + spl1) * 0.5, slider7 < 0.5);
+  ear_use ? ear_read(slider7 < 0.5) : ear_step((spl0 + spl1) * 0.5, slider7 < 0.5);
 
   // THE SECOND EAR: 4-band L/R energy for the pan sense. Parallel
   // one-pole lowpasses split each channel; bands are the successive
@@ -4062,7 +4125,7 @@ slider1 < 0.5 ? (
 
   // The loop closes here, and only when stage 0 actually updated --
   // once every 8 samples, not every sample.
-  slider5 >= 0.5 ? 0 : (agc_step() ? close_agc_loop(););
+  slider5 >= 0.5 || ear_use ? 0 : (agc_step() ? close_agc_loop(););
 
   sai_wp += 1; sai_wp >= sai_ring ? sai_wp = 0;
   nap_k += 1;
@@ -4081,7 +4144,9 @@ slider1 < 0.5 ? (
       // because every SAI stride is n_ch-sized. Expensive, audible as
       // one dropped frame, and only ever caused by a human clicking a
       // button that says it changes the number of channels.
-      (slider10 >= 0.5 ? 1.0 : 0.5) != erb_per_step ? (
+      ear_use ? (
+        gmem[EAR_BUS + 4] != ear_gen ? ear_adopt();
+      ) : (slider10 >= 0.5 ? 1.0 : 0.5) != erb_per_step ? (
         erb_per_step = slider10 >= 0.5 ? 1.0 : 0.5;
         sai_q_ev = slider10 >= 0.5 ? 0.20 : 0.25;
         sai_q_mt = slider10 >= 0.5 ? 0.20 : 0.15;
