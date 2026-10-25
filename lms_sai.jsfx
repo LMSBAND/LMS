@@ -1616,8 +1616,10 @@ function sense_frame() local(c, e, tot, pc, elo, ehi, f, li, w, sw, sc, sv, m, m
   sense_prev_voiced = sai_f0 > 0;
   memcpy(sai_rows_prev, sai_rows, n_ch);
 
-  // the melody: where the pitch sits against its own last second, and how it bends
-  m > 0 ? (
+  // the melody: where the pitch sits against its own last second, and how it bends.
+  // Only once the tracker says the note has held still (its own rule for logging
+  // a note), so the attack's wandering estimates never enter the means.
+  m > 0 && sai_hold >= 3 ? (
     sense_mset ? (
       sense_mfast += sense_mk_fast * (m - sense_mfast);
       sense_mslow += sense_mk_slow * (m - sense_mslow);
