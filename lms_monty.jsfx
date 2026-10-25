@@ -327,6 +327,7 @@ slider27:0<0,1,1{Solo verdict (one winner),Ensemble (all present)}>Recognition m
 // teachers: if the master still finds it, it learned the signature.
 slider28:0<0,1,1{Off,On (learn buried, taught by stem siblings)}>Supervised by stems
 slider29:1<0,1,1{Own cochlea,Shared (LMS Ear bus when live)}>Ear source
+slider30:0<0,9,1>-Clear slot (pulse: wipes that slot's graph, then returns to 0)
 
 // (contrast object retired in the cleanup -- it was a workaround from
 // before the second ear; space separates instruments now.)
@@ -4090,6 +4091,14 @@ sai_last_dens = slider10;
 
 
 @block
+// FORGET from the host: a slot number lands here, its graph goes, the
+// slider returns to 0 (the learn strip lives in the host's sidebar now)
+slider30 >= 0.5 ? (
+  mty_clear(min(floor(slider30 + 0.5), MTY_NOBJ) - 1);
+  slider30 = 0;
+  sliderchange(slider30);
+);
+
 // Once a block: is the bus live? Live = its end stamp moved since we
 // last looked, which means the cochlea stage ran and is a block ahead.
 ear_prev = ear_use;
@@ -5520,51 +5529,12 @@ loop(MTY_NOBJ,
     gfx_drawnumber(abs(mty_kin[gmr]), 0);
   );
 
-  // LEARN: arm this slot (writes the slider, so it can also be
-  // automated). Arming a discovered slot adopts it -- the mark clears.
-  ui_pressed(72, gmyr, 56, 15) ? (
-    slider15 = gmon ? 0 : gmr + 1;
-    slider15 == gmr + 1 ? mty_disc[gmr] = 0;
-    slider_automate(slider15);
-  );
-  ui_toggle(72, gmyr, 56, 15, gmon);
-  gmon ? (gfx_r = 1.0; gfx_g = 0.55; gfx_b = 0.40;)
-       : (gfx_r = 0.70; gfx_g = 0.74; gfx_b = 0.78;);
-  gfx_x = 79; gfx_y = gmyr + 2;
-  gfx_drawstr(gmon ? "ARMED"
-              : gmr == MTY_BG && slider22 >= 0.5 ? "AUTO" : "LEARN");
-
-  // CLR responds only while its slot is armed -- an accidental click on
-  // a resting row cannot wipe a session's object. TIGHTEN sits beside
-  // it: each press crystallizes the pattern a notch.
+  // LEARN / FORGET moved to the host's sidebar (real buttons, no frame to
+  // miss); the row only says when it is the one being taught
   gmon ? (
-    ui_pressed(134, gmyr, 30, 15) ? mty_clear(gmr);
-    ui_toggle(134, gmyr, 30, 15, 0);
-    gfx_r = 0.80; gfx_g = 0.45; gfx_b = 0.40;
-    gfx_x = 139; gfx_y = gmyr + 2;
-    gfx_drawstr("CLR");
-    ui_pressed(168, gmyr, 46, 15) ? mty_tighten(gmr);
-    ui_toggle(168, gmyr, 46, 15, 0);
-    gfx_r = 0.55; gfx_g = 0.80; gfx_b = 0.60;
-    gfx_x = 172; gfx_y = gmyr + 2;
-    gfx_drawstr("TIGHTEN");
-  ) :
-  // FOCUS: directed attention, by the LEARN button (Bryan). Click it
-  // and the machine spends the expensive look hunting for THIS object
-  // in the raw -- narrows the ear to its register, points the timbre
-  // expert at the ridge there, and reports PRESENT or ABSENT. One at
-  // a time: attention is not cheap. Only on a taught, resting slot.
-  mty_n[gmr] > 0 && gmr != MTY_BG ? (
-    gfoc = floor(slider26 + 0.5) == gmr + 1;
-    ui_pressed(134, gmyr, 44, 15) ? (
-      slider26 = gfoc ? 0 : gmr + 1;
-      slider_automate(slider26);
-    );
-    ui_toggle(134, gmyr, 44, 15, gfoc);
-    gfoc ? (gfx_r = 0.40; gfx_g = 0.85; gfx_b = 0.95;)
-         : (gfx_r = 0.60; gfx_g = 0.64; gfx_b = 0.68;);
-    gfx_x = 139; gfx_y = gmyr + 2;
-    gfx_drawstr(gfoc ? "FOCUS" : "focus");
+    gfx_r = 1.0; gfx_g = 0.55; gfx_b = 0.40;
+    gfx_x = 79; gfx_y = gmyr + 2;
+    gfx_drawstr("LEARNING");
   );
 
   // the evidence bar. SOLO shows melody evidence; ENSEMBLE shows the
