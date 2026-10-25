@@ -942,7 +942,9 @@ function sai_alloc() local(smax, twmax) (
   sai_lgc  = sai_lgn  + LOG_N;                  // note log, summed cents
   sai_lgw  = sai_lgc  + LOG_N;                  // @gfx sort scratch
   sai_rows = sai_lgw  + LOG_N;                  // this frame's row sums, for the senses
-  sai_top  = sai_rows + MAX_CH;
+  sai_rows_prev = sai_rows + MAX_CH;            // ...and last frame's, for the attack
+  sense_a0s = sai_rows_prev + MAX_CH;           // the AGC's fast level by place, ~1 s mean (novelty)
+  sai_top  = sense_a0s + MAX_CH;
 );
 
 // The note log deliberately SURVIVES this. A redesign is a knob turn, and
@@ -1049,6 +1051,7 @@ function sai_design() local(i, x) (
   // long a frame is. Measured, not chosen: the shortest hold that showed
   // zero wrong-quality frames across the labelled takes.
   sai_q_hold = ceil(0.174 * srate / sai_hop);
+  sense_a0_k = min(1, sai_hop / srate / 1.0);   // one second, in hops
 
   // the SAI bus header: the shape of the frames that follow
   gmem[SAI_BUS + 2] = sai_w;
@@ -1502,15 +1505,30 @@ sai_pub = 0; sai_pub_frames = 0; sai_pub_img = 0;
 //     8 onset  9 feet(low share)  10 hue(ridge place)  11 spread  12 walk(semitones/hop)
 //    13 echo lag(ms)  14 echo height  15 tilt  16 level  17 range(AGC gain)  18 voiced
 //    19 beat  20 tempo
+//    21 comb octave (even harmonics: marginal at L/2 over L)   22 comb 12th (L/3 over L)
+//    23 ridge decay (2L over L: how long the period keeps repeating)
+//    24 novelty (AGC fast minus slow, whole ear)   25 novelty place (where the new energy is)
+//    26 note age (log10 hops since the last onset)   27 sustain (level over the peak since onset)
+//    28 vibrato depth (~6 Hz)   29 flutter (~22 Hz)   30 roughness (~70 Hz)   31 attack place (where the onset hit)
 SENSE_BUS   = 4000000;
 SENSE_MAGIC = 8313;
 SENSE_RING  = SENSE_BUS + 1024;
-SENSE_NF    = 21;
+SENSE_NF    = 32;
 SENSE_SLOTS = 64;
 sense_frames = 0; sense_prev_tot = 0; sense_prev_m = -999;
 sai_pvacc = 0; sai_sal = 0; sai_lag_est = 0;
+sense_age = 0; sense_peak = 0; sense_attack_place = 0.5; sense_prev_voiced = 0;
 
-function sense_frame() local(c, e, tot, pc, elo, ehi, f, li, w, sw, sc, sv, m, mu, eh, ei, lo2, slot, i, agc, main) (
+// the marginal's height near lag x: the tallest of the five bins around it
+function sense_pk(x) local(i, lo, hi, b) (
+  lo = max(1, floor(x - 2)); hi = min(sai_w - 2, floor(x + 2));
+  b = 0; i = lo;
+  while(i <= hi ? (b = max(b, sai_mg[i]); i += 1; 1) : 0);
+  b;
+);
+
+function sense_frame() local(c, e, tot, pc, elo, ehi, f, li, w, sw, sc, sv, m, mu, eh, ei, lo2, slot, i, agc, main,
+                             onset, mL, comb2, comb3, decay, nov, novp, novs, novw, a0, a3, d, atk, atks, agc_slow) (
   // energy by place, from the row sums the stabiliser left behind
   tot = 0; pc = 0; elo = 0; ehi = 0; c = 0;
   loop(n_ch,
@@ -1546,9 +1564,52 @@ function sense_frame() local(c, e, tot, pc, elo, ehi, f, li, w, sw, sc, sv, m, m
   loop(lo2 - i, main = max(main, sai_mg[i]); i += 1;);
 
   m = sai_f0 > 0 ? sai_note + sai_cents / 100 : 0;
-  ear_use ? agc = gmem[EAR_BUS + 8] : (
-    agc = 0; c = 0; loop(n_ch, agc += a_mem[c]; c += 1;); agc /= max(n_ch, 1);
+  ear_use ? (agc = gmem[EAR_BUS + 8]; agc_slow = gmem[EAR_BUS + 9];) : (
+    agc = 0; agc_slow = 0; c = 0;
+    loop(n_ch, agc += a_mem[c]; agc_slow += a_mem[3 * MAX_CH + c]; c += 1;);
+    agc /= max(n_ch, 1); agc_slow /= max(n_ch, 1);
   );
+
+  // the comb: even harmonics show as a peak at half the period, the 12th at a third;
+  // the period's own repeat at 2L says how steadily it keeps going
+  comb2 = 0; comb3 = 0; decay = 0;
+  sai_f0 > 0 ? (
+    mL = sense_pk(sai_lag_est);
+    mL > 0 ? (
+      sai_lag_est / 2 >= 3 ? comb2 = sense_pk(sai_lag_est / 2) / mL;
+      sai_lag_est / 3 >= 3 ? comb3 = sense_pk(sai_lag_est / 3) / mL;
+      2 * sai_lag_est < sai_w - 3 ? decay = sense_pk(2 * sai_lag_est) / mL;
+    );
+  );
+
+  // novelty: the AGC's fast level by place against our own ~1 s mean of it
+  // (the AGC's deeper stages sit on their own scales, so the ear's fast
+  // level against its recent self is the honest "what just appeared here")
+  novs = 0; novw = 0; nov = 0; c = 0;
+  loop(n_ch,
+    a0 = ear_use ? gmem[EAR_BUS + 128 + c] : a_mem[c];
+    sense_a0s[c] += sense_a0_k * (a0 - sense_a0s[c]);
+    d = (a0 - sense_a0s[c]) / (sense_a0s[c] + 0.000001);
+    nov += d;
+    d = max(d, 0); novw += d; novs += d * c;
+    c += 1;
+  );
+  nov /= max(n_ch, 1);
+  novp = novw > 0 ? novs / novw / max(n_ch - 1, 1) : 0.5;
+
+  // onsets: a jump in level, a pitch arriving, or a leap; the note's age and its sustain count from there
+  onset = max(0, log10((tot + 0.000000001) / (sense_prev_tot + 0.000000001)));
+  (onset > 0.15 || (sai_f0 > 0 && !sense_prev_voiced) || (m > 0 && sense_prev_m > 0 && abs(m - sense_prev_m) > 0.7)) ? (
+    sense_age = 0; sense_peak = tot;
+    // where the attack hit: the place centroid of the energy that just appeared
+    atks = 0; atk = 0; c = 0;
+    loop(n_ch, d = max(sai_rows[c] - sai_rows_prev[c], 0); atks += d; atk += d * c; c += 1;);
+    atks > 0 ? sense_attack_place = atk / atks / max(n_ch - 1, 1);
+  ) : (
+    sense_age += 1; sense_peak = max(sense_peak, tot);
+  );
+  sense_prev_voiced = sai_f0 > 0;
+  memcpy(sai_rows_prev, sai_rows, n_ch);
 
   slot = SENSE_RING + (sense_frames % SENSE_SLOTS) * 32;
   gmem[slot + 0]  = sense_frames * sai_hop / srate;
@@ -1572,6 +1633,17 @@ function sense_frame() local(c, e, tot, pc, elo, ehi, f, li, w, sw, sc, sv, m, m
   gmem[slot + 18] = sai_f0 > 0;
   gmem[slot + 19] = (play_state & 1) ? beat_position : -1;
   gmem[slot + 20] = tempo;
+  gmem[slot + 21] = comb2;
+  gmem[slot + 22] = comb3;
+  gmem[slot + 23] = decay;
+  gmem[slot + 24] = nov;
+  gmem[slot + 25] = novp;
+  gmem[slot + 26] = log10(sense_age + 1);
+  gmem[slot + 27] = sense_peak > 0 ? tot / sense_peak : 0;
+  gmem[slot + 28] = ear_use ? gmem[EAR_BUS + 10] : 0;
+  gmem[slot + 29] = ear_use ? gmem[EAR_BUS + 11] : 0;
+  gmem[slot + 30] = ear_use ? gmem[EAR_BUS + 12] : 0;
+  gmem[slot + 31] = sense_attack_place;
   sense_frames += 1;
   gmem[SENSE_BUS + 1] = sense_frames;
   sense_prev_tot = tot; sense_prev_m = m; sai_pvacc = 0;

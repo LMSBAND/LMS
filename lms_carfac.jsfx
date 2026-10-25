@@ -735,6 +735,7 @@ function car_sample(x) local(ch, v, r, z1o, z2o, io, z, zz2, zz3, cond, rcur, o,
 
     // cochleagram feed, rectified: a firing RATE has no sign
     g_acc[ch] += max(gnap ? napv : v, 0);
+    nap_tot += napv > 0 ? napv : 0;      // the whole nerve this sample, for the modulation filters
 
     ch += 1;
   );
@@ -836,7 +837,10 @@ function ui_toggle(tx, ty, tw, th, on) (
 //   EAR_BUS+3   erb_per_step    +4 generation    +5 end-of-block write count
 //   EAR_BUS+16  pole_freqs[n_ch]
 //   EAR_BUS+6   stride of a ring slot (= 2 * n_ch, packed)
-//   EAR_BUS+8   mean AGC level, stage 0 (the ear's own gain: loud is near)
+//   EAR_BUS+8   mean AGC level, stage 0 (2 ms: the ear's own gain, loud is near)
+//   EAR_BUS+9   mean AGC level, stage 3 (128 ms: what has been here a while)
+//   EAR_BUS+10..12  modulation depth of the whole nerve at ~6 / 22 / 70 Hz (vibrato, flutter, roughness)
+//   EAR_BUS+128+ch  AGC stage 0 by place     EAR_BUS+256+ch  AGC stage 3 by place
 //   EAR_DATA    ring of EAR_RING slots, one per sample, stride wide:
 //               NAP[0..n_ch) then BM[0..n_ch)
 // The host runs this stage to the end of its block BEFORE it starts the
@@ -867,6 +871,33 @@ design_ihc();
 design_agc();
 car_reset();
 ear_publish_header();
+
+// ---- modulation of the whole nerve ----
+// Three resonators on the summed NAP, run at 1/8 rate (the AGC's decimation):
+// vibrato/tremolo around 6 Hz, flutter around 22 Hz, roughness around 70 Hz.
+// What goes out is depth: band RMS over the slow mean of the nerve.
+function design_mod() local(fsm, k, f, bw, r, w, dre, dim) (
+  fsm = srate / 8;
+  k = 0;
+  loop(3,
+    f  = k == 0 ? 6 : k == 1 ? 22 : 70;
+    bw = k == 0 ? 4 : k == 1 ? 12 : 40;
+    r = exp(-$pi * bw / fsm);
+    w = 2 * $pi * f / fsm;
+    mod_c[k]  = 2 * r * cos(w);
+    mod_rr[k] = r * r;
+    // unity gain at the centre: 1 / |1 - c e^-jw + r^2 e^-2jw|
+    dre = 1 - mod_c[k] * cos(w) + mod_rr[k] * cos(2 * w);
+    dim = mod_c[k] * sin(w) - mod_rr[k] * sin(2 * w);
+    mod_g[k]  = sqrt(dre * dre + dim * dim);
+    mod_y1[k] = 0; mod_y2[k] = 0; mod_e[k] = 0;
+    k += 1;
+  );
+  mod_dc = 0; mod_acc = 0; mod_k = 0;
+);
+mod_g = ear_scratch_base = 900000;   // a few doubles of local memory, well clear of everything
+mod_c = mod_g + 4; mod_rr = mod_c + 4; mod_y1 = mod_rr + 4; mod_y2 = mod_y1 + 4; mod_e = mod_y2 + 4;
+design_mod();
 
 // Which stage sits at the polarity corner. Drawn as a line, because the
 // corner is a PLACE on the membrane and not just a number in a table.
@@ -930,9 +961,19 @@ g_trim = 1;
 ear_bk = 0;
 // the ear's own gain, once a block, for the senses downstream
 slider13 >= 0.5 ? (
-  agc_sum = 0; ch = 0;
-  loop(n_ch, agc_sum += a_mem[ch]; ch += 1;);
+  agc_sum = 0; agc_slow = 0; ch = 0;
+  loop(n_ch,
+    agc_sum  += a_mem[ch];
+    agc_slow += a_mem[3 * MAX_CH + ch];
+    gmem[EAR_BUS + 128 + ch] = a_mem[ch];                 // by place: what is here now (2 ms)
+    gmem[EAR_BUS + 256 + ch] = a_mem[3 * MAX_CH + ch];    // ...and what has been here a while (128 ms)
+    ch += 1;
+  );
   gmem[EAR_BUS + 8] = agc_sum / max(n_ch, 1);
+  gmem[EAR_BUS + 9] = agc_slow / max(n_ch, 1);
+  gmem[EAR_BUS + 10] = sqrt(max(mod_e[0], 0)) / (mod_dc + 0.000001);
+  gmem[EAR_BUS + 11] = sqrt(max(mod_e[1], 0)) / (mod_dc + 0.000001);
+  gmem[EAR_BUS + 12] = sqrt(max(mod_e[2], 0)) / (mod_dc + 0.000001);
 );
 
 @sample
@@ -959,7 +1000,24 @@ slider3 < 0.5 ? (
   ear_on ? ear_slot = EAR_DATA + (ear_w % EAR_RING) * ear_stride;
 
   // cascade, hair cell, AGC feed, bus rows and cochleagram feed: one walk
+  nap_tot = 0;
   car_sample(slider12 >= 0.5 ? (spl0 + spl1) * 0.5 : spl0);
+
+  // modulation: every 8th sample, the nerve's mean through three resonators
+  mod_acc += nap_tot;
+  mod_k += 1;
+  mod_k >= 8 ? (
+    mod_x = mod_acc * 0.125; mod_acc = 0; mod_k = 0;
+    mod_dc += 0.0003 * (mod_x - mod_dc);     // ~0.5 s mean of the nerve at the 1/8 rate
+    mod_xd = mod_x - mod_dc;
+    mod_i = 0;
+    loop(3,
+      mod_y = mod_g[mod_i] * mod_xd + mod_c[mod_i] * mod_y1[mod_i] - mod_rr[mod_i] * mod_y2[mod_i];
+      mod_y2[mod_i] = mod_y1[mod_i]; mod_y1[mod_i] = mod_y;
+      mod_e[mod_i] += 0.01 * (mod_y * mod_y - mod_e[mod_i]);
+      mod_i += 1;
+    );
+  );
 
   // The loop closes here, and only when stage 0 actually updated --
   // once every 8 samples, not every sample.
