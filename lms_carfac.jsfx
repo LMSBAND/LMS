@@ -3,6 +3,7 @@ desc:CARFAC CAR - cochlear cascade (Lyon), one sample at a time
 //author: LMS / Smart Guys 2.0
 //license: Apache-2.0 (ports google/carfac, (c) Richard F. Lyon)
 options:gmem=DrumBanger
+options:prealloc=*     // every page up front; no calloc under a mutex inside the first blocks
 
 // ============================================================================
 //  THE CASCADE, IN EEL2
@@ -496,15 +497,16 @@ function spatial_smooth(stage) local(ch, n, f0, f1, f2, taps, base,
 // Returns 1 if stage 0 updated, which is when the cascade gets new
 // damping.
 function agc_step() local(ch, stage, deepest, dec, base, dbase, abase, v) (
-  ch = 0;
-  loop(n_ch, a_work[ch] = agc_detect_scale * s_nap[ch]; ch += 1;);
-
+  // stage 0's input (agc_detect_scale * nap) was accumulated by the fused
+  // walk in car_sample(); the deeper stages are fed here as before
   stage = 0;
   deepest = -1;
   while(
     abase = a_accum + stage * MAX_CH;
-    ch = 0;
-    loop(n_ch, abase[ch] += a_work[ch]; ch += 1;);
+    stage > 0 ? (
+      ch = 0;
+      loop(n_ch, abase[ch] += a_work[ch]; ch += 1;);
+    );
 
     a_ph[stage] = (a_ph[stage] + 1) % a_dec[stage];
     a_ph[stage] != 0 ? (
@@ -675,6 +677,69 @@ function car_step(x) local(ch, v, r, z1o, z2o, io) (
   );
 );
 
+// ---- ONE SAMPLE, ONE WALK ----
+// car_step + ihc_step + the AGC's stage-0 feed + the bus publish + the
+// cochleagram feed, in a single ascending walk over the channels. The
+// only cross-channel dependency is the ripple (stage ch's input is stage
+// ch-1's output from THIS sample), so one ordered walk carries it in a
+// local and does every per-channel job while that channel's state is
+// hot, instead of eight loops each reloading what the last one stored.
+// Same arithmetic in the same order as the separate functions above,
+// which stay as the readable reference.
+//   ear_on / agc_on / gnap / ear_slot are latched by @sample before the call.
+function car_sample(x) local(ch, v, r, z1o, z2o, io, z, zz2, zz3, cond, rcur, o, napv) (
+  io = x;
+  ch = 0;
+  loop(n_ch,
+    // AGC interpolation, then the resonator (car_step's parallel part)
+    s_g[ch]  += s_dg[ch];
+    s_zb[ch] += s_dzb[ch];
+    z1o = s_z1[ch];
+    z2o = s_z2[ch];
+    v = z2o - s_za[ch];
+    r = c_r1[ch] + s_zb[ch] * (1.0 / (1.0 + sqr(v * velocity_scale + v_offset)));  // ohc_nlf
+    s_za[ch] = z2o;
+    s_z1[ch] = r * (c_a0[ch] * z1o - c_c0[ch] * z2o) + io;   // + the ripple in
+    s_z2[ch] = r * (c_c0[ch] * z1o + c_a0[ch] * z2o);
+    io = s_g[ch] * (io + c_h[ch] * s_z2[ch]);                // ripple out
+    s_zy[ch] = io;
+
+    // AC coupling
+    v = io - s_ac[ch];
+    s_ac[ch] += ac_coeff * v;
+    s_out[ch] = v;
+
+    // hair cell (ihc_step's body, ihc_detect inlined)
+    z = max(0.0, v + 0.175);
+    zz2 = z * z; zz3 = zz2 * z;
+    cond = zz3 / (zz3 + zz2 + 0.1);
+    rcur = cond * s_cap1[ch];
+    s_cap1[ch] = s_cap1[ch] - rcur * ihc_out1_rate
+                 + (1 - s_cap1[ch]) * ihc_in1_rate;
+    o = (1 - s_cap1[ch]) * s_cap2[ch];
+    s_cap2[ch] = s_cap2[ch] - o * ihc_out2_rate
+                 + (1 - s_cap2[ch]) * ihc_in2_rate;
+    o *= ihc_output_gain;
+    s_lpf1[ch] += ihc_lpf_coeff * (o - s_lpf1[ch]);
+    napv = s_lpf1[ch] - ihc_rest_output;
+    s_nap[ch] = napv;
+
+    // AGC stage 0 hears the nerve (agc_step's first two loops)
+    agc_on ? a_accum[ch] += agc_detect_scale * napv;
+
+    // the shared ear bus: this sample's NAP and BM rows
+    ear_on ? (
+      gmem[ear_slot + ch] = napv;
+      gmem[ear_slot + n_ch + ch] = v;
+    );
+
+    // cochleagram feed, rectified: a firing RATE has no sign
+    g_acc[ch] += max(gnap ? napv : v, 0);
+
+    ch += 1;
+  );
+);
+
 // ---- COLOUR RAMP ----
 // Dark blue through purple and red to pale yellow. Defined in @init so
 // @gfx can call it, per the JSFX scoping rule. The 0.45 exponent is a
@@ -770,15 +835,16 @@ function ui_toggle(tx, ty, tw, th, on) (
 //   EAR_BUS+0   magic           +1 n_ch          +2 srate
 //   EAR_BUS+3   erb_per_step    +4 generation    +5 end-of-block write count
 //   EAR_BUS+16  pole_freqs[n_ch]
-//   EAR_DATA    ring of EAR_RING slots, one per sample, EAR_STRIDE wide:
-//               NAP[0..MAX_CH) then BM[0..MAX_CH)
+//   EAR_BUS+6   stride of a ring slot (= 2 * n_ch, packed)
+//   EAR_BUS+8   mean AGC level, stage 0 (the ear's own gain: loud is near)
+//   EAR_DATA    ring of EAR_RING slots, one per sample, stride wide:
+//               NAP[0..n_ch) then BM[0..n_ch)
 // The host runs this stage to the end of its block BEFORE it starts the
 // readers, so the +5 stamp is the one handoff: a reader starts its block
 // at stamp - samplesblock and walks forward.
 EAR_BUS    = 1000000;
 EAR_MAGIC  = 8311;
 EAR_RING   = 8192;
-EAR_STRIDE = 2 * MAX_CH;
 EAR_DATA   = EAR_BUS + 1024;
 ear_w = 0;
 ear_bk = 0;
@@ -787,6 +853,8 @@ function ear_publish_header() local(ch) (
   gmem[EAR_BUS + 1] = n_ch;
   gmem[EAR_BUS + 2] = srate;
   gmem[EAR_BUS + 3] = erb_per_step;
+  ear_stride = 2 * n_ch;              // packed: the readers take it from here
+  gmem[EAR_BUS + 6] = ear_stride;
   ch = 0;
   loop(n_ch, gmem[EAR_BUS + 16 + ch] = pole_freqs[ch]; ch += 1;);
   gmem[EAR_BUS + 4] += 1;            // generation: readers re-adopt the ladder
@@ -860,6 +928,12 @@ g_trim = 1;
 
 @block
 ear_bk = 0;
+// the ear's own gain, once a block, for the senses downstream
+slider13 >= 0.5 ? (
+  agc_sum = 0; ch = 0;
+  loop(n_ch, agc_sum += a_mem[ch]; ch += 1;);
+  gmem[EAR_BUS + 8] = agc_sum / max(n_ch, 1);
+);
 
 @sample
 
@@ -878,32 +952,28 @@ slider10 != g_span_ms ? (
 gtap = slider4 < 0.5 ? s_nap : s_out;
 
 slider3 < 0.5 ? (
-  car_step(slider12 >= 0.5 ? (spl0 + spl1) * 0.5 : spl0);
-  ihc_step();
+  // latch the switches once per sample, outside the walk
+  ear_on = slider13 >= 0.5;
+  agc_on = slider5 < 0.5;
+  gnap   = slider4 < 0.5;
+  ear_on ? ear_slot = EAR_DATA + (ear_w % EAR_RING) * ear_stride;
+
+  // cascade, hair cell, AGC feed, bus rows and cochleagram feed: one walk
+  car_sample(slider12 >= 0.5 ? (spl0 + spl1) * 0.5 : spl0);
 
   // The loop closes here, and only when stage 0 actually updated --
   // once every 8 samples, not every sample.
-  slider5 >= 0.5 ? 0 : (agc_step() ? close_agc_loop(););
+  agc_on ? (agc_step() ? close_agc_loop(););
 
-  // ---- the shared ear bus: this sample's rows out ----
-  slider13 >= 0.5 ? (
-    ear_slot = EAR_DATA + (ear_w % EAR_RING) * EAR_STRIDE;
-    ch = 0;
-    loop(n_ch,
-      gmem[ear_slot + ch] = s_nap[ch];
-      gmem[ear_slot + MAX_CH + ch] = s_out[ch];
-      ch += 1;
-    );
+  // ---- the shared ear bus: stamp the block ----
+  ear_on ? (
     ear_w += 1;
     ear_bk += 1;
     ear_bk >= samplesblock ? gmem[EAR_BUS + 5] = ear_w;
   );
 
-  // ---- cochleagram feed ----
-  // Averaged down to one column every g_spc samples. Rectified because
-  // what is being shown is a firing RATE, and a rate has no sign.
-  ch = 0;
-  loop(n_ch, g_acc[ch] += max(gtap[ch], 0); ch += 1;);
+  // ---- cochleagram column ----
+  // Averaged down to one column every g_spc samples.
   g_acc_n += 1;
   g_acc_n >= g_spc ? (
     gbase = g_ring + g_wcol * MAX_CH;

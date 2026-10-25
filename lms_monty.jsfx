@@ -17,6 +17,7 @@ desc:MONTY 2 WINGSPAN - auditory objects, four senses, always on
 // The verdict is raw evidence; space breaks ties; the room explains
 // silence; nothing anneals, nothing lies. Learn once, hear anywhere.
 options:gmem=DrumBanger
+options:prealloc=*     // every page up front; no calloc under a mutex inside the first blocks
 
 // ============================================================================
 //  MONTY, UN-EPISODED: AN EAR THAT LEARNS OBJECTS AND NEVER HANGS UP
@@ -1057,7 +1058,7 @@ function car_step(x) local(ch, v, r, z1o, z2o, io) (
 // ihc_detect and ohc_nlf are inlined by hand for the same reason --
 // EEL2 function calls are cheap but not free, and this loop runs
 // 3.7 million times a second at 44.1k.
-function ear_step(x, use_nap) local(ch, v, r, z1o, z2o, io, z, zz2, zz3,
+function ear_step(x, use_nap) local(sp, ch, v, r, z1o, z2o, io, z, zz2, zz3,
                                     cond, rcur, o, napv) (
   io = x;
   ch = 0;
@@ -1106,8 +1107,8 @@ function ear_step(x, use_nap) local(ch, v, r, z1o, z2o, io, z, zz2, zz3,
 
     // one column of nerve into the SAI ring, rectified (see @sample for
     // why a signed trigger source would halve-period the image)
-    sai_ib[ch * sai_ring + sai_wp] =
-      max(use_nap ? napv : v, 0);
+    sp = sai_ib + ch * sai_ring2 + sai_wp;
+    sp[0] = sp[sai_ring] = max(use_nap ? napv : v, 0);
 
     ch += 1;
   );
@@ -1213,8 +1214,8 @@ function sai_alloc() local(smax, twmax) (
   sai_ringmax = smax + twmax + floor(3.5 * twmax) + 2048 + 4;
   sai_smax = smax;
 
-  sai_ib   = sai_free;                          // [ch * sai_ring + pos]
-  sai_img  = sai_ib   + n_ch * sai_ringmax;     // [ch * sai_w + lag]
+  sai_ib   = sai_free;                          // [ch * sai_ring2 + pos], pos < 2 * sai_ring
+  sai_img  = sai_ib   + n_ch * 2 * sai_ringmax; // ring is mirrored (two copies of every column)
   sai_win  = sai_img  + n_ch * smax;            // trigger taper
   sai_dlo  = sai_win  + twmax;                  // display bin, first lag
   sai_dhi  = sai_dlo  + SAI_NDMAX;              // display bin, last lag + 1
@@ -1237,7 +1238,7 @@ function sai_alloc() local(smax, twmax) (
 // wiping a take's worth of tracking because someone nudged MAX LAG would
 // be its own kind of bug. Only CLEAR clears it.
 function sai_reset() (
-  memset(sai_ib,  0, n_ch * sai_ring);
+  memset(sai_ib,  0, n_ch * sai_ring2);
   memset(sai_img, 0, n_ch * sai_w);
   memset(sai_mgw, 0, sai_smax);
   memset(sai_mg,  0, sai_smax);
@@ -1312,6 +1313,9 @@ function sai_design() local(i, x) (
   // reference has this; it is what buys the right to walk the channels
   // slowly while the writer keeps going.
   sai_ring = sai_buf + sai_hop + 1;
+  // Every column is written twice, at pos and at pos + sai_ring, so a
+  // read span starting anywhere in the ring never wraps: no test per tap.
+  sai_ring2 = 2 * sai_ring;
 
   sai_ws  = floor(sai_buf - sai_tw - (sai_nt - 1) * sai_tw * 0.5);
   sai_wrs = sai_ws - sai_fut;         // window_range_start
@@ -1352,9 +1356,15 @@ function sai_design() local(i, x) (
 // does not leave the image alone; it blends hard toward the flat nothing
 // it found. That is the image forgetting, and it is why a sound that
 // stops does not leave its ridge hanging on screen.
+// One cell of the image: ours, or the SAI's published one when we are
+// taking frames from the SAI bus (same ear, same geometry).
+function simg(ch, lag) (
+  sai_bus_use ? gmem[sai_bus_img + ch * sai_w + lag] : sai_img[ch * sai_w + lag];
+);
+
 function sai_stab_ch(c) local(rowb, imgb, w, wo, tt, k, pv, v, alpha, oma,
-                              src, i, ri) (
-  rowb = sai_ib  + c * sai_ring;
+                              p, i) (
+  rowb = sai_ib  + c * sai_ring2;     // mirrored row: every span below is contiguous
   imgb = sai_img + c * sai_w;
   w = 0;
   loop(sai_nt,
@@ -1362,11 +1372,10 @@ function sai_stab_ch(c) local(rowb, imgb, w, wo, tt, k, pv, v, alpha, oma,
 
     // Choose a trigger point: the tapered peak inside this window.
     pv = -1; tt = 0;
-    src = sai_r0 + sai_wrs + wo;
+    p = rowb + sai_r0 + sai_wrs + wo;
     k = 0;
     loop(sai_tw,
-      ri = src + k; ri >= sai_ring ? ri -= sai_ring;
-      v = rowb[ri] * sai_win[k];
+      v = p[k] * sai_win[k];
       v > pv ? (pv = v; tt = k;);
       k += 1;
     );
@@ -1379,22 +1388,20 @@ function sai_stab_ch(c) local(rowb, imgb, w, wo, tt, k, pv, v, alpha, oma,
     // difference between an SAI and a running autocorrelation.
     alpha = (0.025 + pv) / (0.5 + pv);
     oma = 1 - alpha;
-    src = sai_r0 + tt + sai_ors;
-    i = 0;
-    loop(sai_w,
-      ri = src + i; ri >= sai_ring ? ri -= sai_ring;
-      imgb[i] = imgb[i] * oma + alpha * rowb[ri];
-      i += 1;
-    );
+    p = rowb + sai_r0 + tt + sai_ors;
     w += 1;
+    w < sai_nt ? (
+      i = 0;
+      loop(sai_w, imgb[i] = imgb[i] * oma + alpha * p[i]; i += 1;);
+    ) : (
+      // Last trigger: this channel's finished row goes into the marginal
+      // on the same pass, while it is still in cache. Summing the whole
+      // image again at the end of the frame would touch the same 180000
+      // cells a second time for the same answer.
+      i = 0;
+      loop(sai_w, v = imgb[i] * oma + alpha * p[i]; imgb[i] = v; sai_mgw[i] += v; i += 1;);
+    );
   );
-
-  // This channel's finished row goes into the marginal on the way past,
-  // while it is still in cache. Summing the whole image again at the end
-  // of the frame would touch the same 180000 cells a second time for the
-  // same answer.
-  i = 0;
-  loop(sai_w, sai_mgw[i] += imgb[i]; i += 1;);
 );
 
 // ---- THE TRACKER ----
@@ -1633,7 +1640,7 @@ function sai_track() local(lo, hi, i, best, bi, pk, ym, y0, yp, den, d, lag,
         // the place centroid of the second ridge, for the readout
         sc2 = 0; sw2 = 0; ch = 0;
         loop(n_ch,
-          w2 = max(sai_img[ch * sai_w + bi2], 0);
+          w2 = max(simg(ch, bi2), 0);
           sw2 += w2; sc2 += w2 * c_lp[ch];
           ch += 1;
         );
@@ -1931,7 +1938,7 @@ function mty_percept() local(li, ch, w, sw, sc, f, h1, hv, k) (
     sw = 0; sc = 0;
     ch = 0;
     loop(n_ch,
-      w = max(sai_img[ch * sai_w + li], 0);
+      w = max(simg(ch, li), 0);
       sw += w;
       sc += w * c_lp[ch];
       ch += 1;
@@ -3922,25 +3929,55 @@ function mty_col(i, a) (
 EAR_BUS    = 1000000;
 EAR_MAGIC  = 8311;
 EAR_RING   = 8192;
-EAR_STRIDE = 2 * MAX_CH;
+EAR_STRIDE = 2 * MAX_CH;              // the old unpacked layout, if the bus has no +6
 EAR_DATA   = EAR_BUS + 1024;
 ear_use = 0;
+// ---- the SAI bus: finished frames, for lms_monty ----
+// lms_sai builds the image once; Monty, reading the same ear, takes the
+// finished frame from here instead of stabilising the same rows again.
+//   SAI_BUS+0 magic   +1 frame count   +2 sai_w   +3 n_ch   +4 which buffer (0/1) holds the published frame
+//   SAI_BUS+5 srate   +6 hop           +7 lag ms
+//   SAI_MG_A/B   marginal[sai_w]           SAI_IMG_A/B   image[n_ch * sai_w]
+// Two of each, written alternately, so a reader never sees a half-written frame.
+SAI_BUS   = 3000000;
+SAI_MAGIC = 8312;
+SAI_MG_A  = SAI_BUS + 1024;
+SAI_MG_B  = SAI_BUS + 8192;
+SAI_IMG_A = SAI_BUS + 16384;
+SAI_IMG_B = SAI_IMG_A + 1048576;
+sai_bus_use = 0; sai_bus_prev = 0; sai_bus_last = -1; sai_bus_seen = 0;
+sai_bus_frame = -1; sai_bus_img = SAI_IMG_A; sai_bus_mg = SAI_MG_A;
+
 ear_rd = 0;
 ear_last_end = -1;
 ear_gen = -1;
 
 // One sample of ear off the bus: what ear_step would have left behind.
-function ear_read(use_nap) local(slot, ch, napv, v) (
-  slot = EAR_DATA + (ear_rd % EAR_RING) * EAR_STRIDE;
+function ear_read(use_nap) local(row, bm, ch, p, v, napv) (
+  // the NAP row always (timbre accumulates it); the BM row only when it
+  // is the trigger. Nothing reads s_nap/s_out while the bus is the ear.
+  row = EAR_DATA + (ear_rd % EAR_RING) * ear_stride;
+  p = sai_ib + sai_wp;
   ch = 0;
-  loop(n_ch,
-    napv = gmem[slot + ch];
-    v    = gmem[slot + MAX_CH + ch];
-    s_nap[ch] = napv;
-    s_out[ch] = v;
-    nap_acc[ch] += napv;
-    sai_ib[ch * sai_ring + sai_wp] = max(use_nap ? napv : v, 0);
-    ch += 1;
+  sai_bus_use ? (
+    // the SAI builds the image; only the timbre pathway wants the nerve
+    loop(n_ch, nap_acc[ch] += gmem[row + ch]; ch += 1;);
+  ) : use_nap ? (
+    loop(n_ch,
+      napv = gmem[row + ch];
+      nap_acc[ch] += napv;
+      p[0] = p[sai_ring] = max(napv, 0);   // mirrored column
+      p += sai_ring2;
+      ch += 1;
+    );
+  ) : (
+    bm = row + ear_bm;
+    loop(n_ch,
+      nap_acc[ch] += gmem[row + ch];
+      p[0] = p[sai_ring] = max(gmem[bm + ch], 0);
+      p += sai_ring2;
+      ch += 1;
+    );
   );
   ear_rd += 1;
 );
@@ -4060,11 +4097,26 @@ ear_use = slider29 >= 0.5 && gmem[EAR_BUS] == EAR_MAGIC
           && gmem[EAR_BUS + 2] == srate && gmem[EAR_BUS + 5] != ear_last_end;
 ear_use ? (
   ear_last_end = gmem[EAR_BUS + 5];
+  // slot layout, as the publisher has it right now (packed to its n_ch)
+  ear_stride = gmem[EAR_BUS + 6] > 0 ? gmem[EAR_BUS + 6] : EAR_STRIDE;
+  ear_bm     = gmem[EAR_BUS + 6] > 0 ? gmem[EAR_BUS + 1] : MAX_CH;
   ear_rd = max(ear_last_end - samplesblock, 0);
   gmem[EAR_BUS + 4] != ear_gen ? sai_dirty = 1;      // adopt at the next frame
 ) : ear_prev ? (
   erb_per_step = -1; ear_gen = -1; sai_dirty = 1;    // bus went quiet: rebuild own ear
 );
+
+// The SAI bus: lms_sai's finished frames. Live = same ear as ours (the
+// publisher's channel count), same rate, and a frame landed in the last
+// half second. Switching either way, or the SAI changing its lag, is a
+// redesign at the next hop boundary.
+sai_bus_prev = sai_bus_use;
+sai_bus_seen += samplesblock;
+gmem[SAI_BUS + 1] != sai_bus_last ? (sai_bus_last = gmem[SAI_BUS + 1]; sai_bus_seen = 0;);
+sai_bus_use = ear_use && gmem[SAI_BUS] == SAI_MAGIC && gmem[SAI_BUS + 5] == srate
+              && gmem[SAI_BUS + 3] == gmem[EAR_BUS + 1] && sai_bus_seen < srate * 0.5;
+sai_bus_use != sai_bus_prev ? sai_dirty = 1;
+sai_bus_use && (gmem[SAI_BUS + 7] != sai_lag_ms || gmem[SAI_BUS + 6] != sai_seg) ? sai_dirty = 1;
 
 @sample
 
@@ -4158,11 +4210,13 @@ slider1 < 0.5 ? (
         sai_alloc();
       );
 
-      sai_lag_ms = slider2;
-      sai_seg    = slider3;
+      sai_lag_ms = sai_bus_use ? gmem[SAI_BUS + 7] : slider2;   // the SAI's geometry when its frames are ours
+      sai_seg    = sai_bus_use ? gmem[SAI_BUS + 6] : slider3;
       sai_ntrig  = slider4;
       sai_log    = slider6 >= 0.5;
       sai_design();
+    ) : sai_bus_use ? (
+      sai_k = 0;                        // no walk of our own: the frames arrive on the bus
     ) : (
       sai_k = 0;
       // LATCH THE READ ORIGIN. Every channel of this frame measures from
@@ -4181,7 +4235,20 @@ slider1 < 0.5 ? (
   // sai_lim is where the walk SHOULD have got to by this point in the
   // hop. Integer arithmetic on both sides, so the last sample of the hop
   // always lands exactly on n_ch and a frame is never left half-built.
-  sai_busy ? (
+  sai_frame = 0;
+  sai_bus_use ? (
+    // ---- a finished frame on the SAI bus ----
+    // Take its marginal (the tracker's input) and point at its image; the
+    // frame is up to one hop older than one we would have built here.
+    gmem[SAI_BUS + 1] != sai_bus_frame && gmem[SAI_BUS + 2] == sai_w ? (
+      sai_bus_frame = gmem[SAI_BUS + 1];
+      sai_bus_img = gmem[SAI_BUS + 4] >= 0.5 ? SAI_IMG_B : SAI_IMG_A;
+      sai_bus_mg  = gmem[SAI_BUS + 4] >= 0.5 ? SAI_MG_B  : SAI_MG_A;
+      sai_pi = 0;
+      loop(sai_w, sai_mg[sai_pi] = gmem[sai_bus_mg + sai_pi]; sai_pi += 1;);
+      sai_frame = 1;
+    );
+  ) : sai_busy ? (
     sai_lim = floor((sai_k + 1) * n_ch / sai_hop);
     while(sai_ch < sai_lim ? (sai_stab_ch(sai_ch); sai_ch += 1; 1) : 0);
 
@@ -4193,6 +4260,12 @@ slider1 < 0.5 ? (
       sai_busy = 0;
       memcpy(sai_mg, sai_mgw, sai_w);
       memset(sai_mgw, 0, sai_w);
+      sai_frame = 1;
+    );
+  );
+
+  // ---- a frame is in: track it, then MONTY ----
+  sai_frame ? (
       sai_track();
 
       // ---- MONTY, once per frame ----
@@ -4577,7 +4650,6 @@ slider1 < 0.5 ? (
       // supervised: the master learns each object's buried signature
       // from the mix, taught by the stem siblings on the bus
       slider28 >= 0.5 ? mty_super_learn();
-    );
   );
 
   // the amortized match walk: 8 nodes per sample keeps the worst frame
@@ -4665,6 +4737,7 @@ gfx_dest = 0;
 gc = 0;
 loop(n_ch,
   g_row = sai_img + gc * sai_w;
+  g_gb = sai_bus_use ? sai_bus_img + gc * sai_w : -1;   // the SAI's row, when reading the bus
   gj = 0;
   loop(sai_nd,
     // Max, not mean, inside a display bin. At the long-lag end of a log
@@ -4674,7 +4747,9 @@ loop(n_ch,
     gi = sai_dlo[gj];
     ghi = sai_dhi[gj];
     gv = 0;
-    while(gi < ghi ? ((g_row[gi] > gv) ? (gv = g_row[gi]); gi += 1; 1) : 0);
+    g_gb >= 0 ?
+      while(gi < ghi ? ((gmem[g_gb + gi] > gv) ? (gv = gmem[g_gb + gi]); gi += 1; 1) : 0)
+    : while(gi < ghi ? ((g_row[gi] > gv) ? (gv = g_row[gi]); gi += 1; 1) : 0);
     gv > gpk ? gpk = gv;
     ramp(gv * g_gain / g_norm);
     gfx_x = gj; gfx_y = gc;
