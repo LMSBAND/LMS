@@ -2483,6 +2483,8 @@
     white-space: nowrap;
   }
   .lms-tab:hover { color: #b4b4b4; }
+  a.lms-tab-out { text-decoration: none; color: #8a2a30; }
+  a.lms-tab-out:hover { color: #d0343e; }
   .lms-tab[aria-selected="true"] { color: #ededed; border-bottom-color: #ededed; }
   .lms-panel { display: none; }
   .lms-panel.is-open { display: block; }
@@ -2512,6 +2514,8 @@
   <button class="lms-tab" role="tab" id="tabbtn-core" aria-controls="tab-core" aria-selected="false" onclick="lmsTab('core')">THE CORE</button>
   <button class="lms-tab" role="tab" id="tabbtn-numbers" aria-controls="tab-numbers" aria-selected="false" onclick="lmsTab('numbers')">NUMBERS</button>
   <button class="lms-tab" role="tab" id="tabbtn-linux" aria-controls="tab-linux" aria-selected="false" onclick="lmsTab('linux')">LINUX</button>
+  <!-- Not a tab: the game has a page of its own. -->
+  <a class="lms-tab lms-tab-out" href="bloodsuckers/">BLOODSUCKERS</a>
 </nav>
 <div class="lms-panel is-open" id="tab-start" role="tabpanel" aria-labelledby="tabbtn-start">
 <!-- ============================================ -->
