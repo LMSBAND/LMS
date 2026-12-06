@@ -42,6 +42,21 @@
   a { color: var(--gold); text-decoration: none; }
   a:hover { color: #fff; }
 
+  /* ---- the way back to the LMS page ---- */
+  .home {
+    position: absolute;
+    top: 1.3rem; left: 1.5rem;
+    z-index: 5;
+    padding: 0.5rem 0.9rem;
+    border: 1px solid var(--red-lo);
+    background: rgba(7, 3, 4, 0.6);
+    color: var(--amber);
+    font-size: 0.72rem;
+    letter-spacing: 0.26em;
+    text-transform: uppercase;
+  }
+  .home:hover { border-color: var(--red); color: #fff; }
+
   /* ---- top ---- */
   .hero {
     position: relative;
@@ -238,6 +253,8 @@
 </head>
 <body>
 
+<a class="home" href="../">&larr; LMS</a>
+
 <header class="hero">
   <img class="logo" src="img/logo.png" alt="BLOODSUCKERS">
   <div class="tag">Death is the only way out</div>
@@ -340,7 +357,7 @@
 </main>
 
 <footer>
-  Bloodsuckers is made by <a href="../">LMS</a>
+  Bloodsuckers is made by <a href="../">LMS</a> &nbsp;&middot;&nbsp; <a href="../">back to the LMS page</a>
 </footer>
 
 </body>
