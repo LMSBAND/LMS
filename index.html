@@ -2486,6 +2486,9 @@
   a.lms-tab-out { text-decoration: none; color: #8a2a30; }
   a.lms-tab-out:hover { color: #d0343e; }
   .lms-tab[aria-selected="true"] { color: #ededed; border-bottom-color: #ededed; }
+  .lms-tab.lms-tab-jotter { color: #2f6fb5; }
+  .lms-tab.lms-tab-jotter:hover { color: #4a9cf0; }
+  .lms-tab.lms-tab-jotter[aria-selected="true"] { color: #4a9cf0; border-bottom-color: #4a9cf0; }
   .lms-panel { display: none; }
   .lms-panel.is-open { display: block; }
   @media (max-width: 640px) {
@@ -2514,6 +2517,7 @@
   <button class="lms-tab" role="tab" id="tabbtn-core" aria-controls="tab-core" aria-selected="false" onclick="lmsTab('core')">THE CORE</button>
   <button class="lms-tab" role="tab" id="tabbtn-numbers" aria-controls="tab-numbers" aria-selected="false" onclick="lmsTab('numbers')">NUMBERS</button>
   <button class="lms-tab" role="tab" id="tabbtn-linux" aria-controls="tab-linux" aria-selected="false" onclick="lmsTab('linux')">LINUX</button>
+  <button class="lms-tab lms-tab-jotter" role="tab" id="tabbtn-jotter" aria-controls="tab-jotter" aria-selected="false" onclick="lmsTab('jotter')">JOTTER</button>
   <!-- Not a tab: the game has a page of its own. -->
   <a class="lms-tab lms-tab-out" href="bloodsuckers/">BLOODSUCKERS</a>
 </nav>
@@ -2783,10 +2787,12 @@
   </div>
 </div>
 
+</div>
+<div class="lms-panel" id="tab-jotter" role="tabpanel" aria-labelledby="tabbtn-jotter">
 <!-- ============================================ -->
 <!-- JOTTER: WORD PROCESSOR WITH RUNNABLE CODE CELLS -->
 <!-- ============================================ -->
-<div class="tldr" id="jotter">
+<div class="tldr">
   <div class="tldr-header">
     <div class="tldr-badge">NOT A PLUGIN</div>
     <div class="tldr-title"><span>JOTTER</span></div>
