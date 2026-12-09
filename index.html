@@ -2808,7 +2808,7 @@
     </div>
   </div>
   <div style="color:#8f8f8f;font-size:0.8rem;line-height:1.6;max-width:640px;margin:0 auto 1.5rem;text-align:center;">
-    One download, nothing else to install: it carries its own Python with numpy and matplotlib. Like LMS Rig it isn't signed with an Apple or Microsoft developer certificate, so macOS and Windows will warn you the first time.
+    One download, nothing else to install: it carries its own Python with numpy and matplotlib. The Mac build is signed and notarized by Apple. The Windows one isn't signed with a Microsoft developer certificate, so Windows will warn you the first time.
   </div>
   <div class="tldr-steps">
 
@@ -2816,11 +2816,8 @@
       <div class="tldr-step-head"><div class="tldr-step-num">&#8984;</div><div class="tldr-step-title">MACOS</div></div>
       <div class="tldr-step-body">
         <div class="substep"><div class="substep-arrow">a.</div><div>Double-click <code>Jotter-arm64.dmg</code> and drag <strong>Jotter</strong> onto the <strong>Applications</strong> folder next to it. Apple-silicon Macs (M1 and later), macOS 15 or newer.</div></div>
-        <div class="substep"><div class="substep-arrow">b.</div><div>Double-click <strong>Jotter</strong> in Applications. macOS says it <em>&ldquo;can't be opened&rdquo;</em> or <em>&ldquo;Apple could not verify&hellip;&rdquo;</em> &mdash; click <strong>Done</strong> (not Move to Trash).</div></div>
-        <div class="substep"><div class="substep-arrow">c.</div><div>Open <strong>System Settings &rarr; Privacy &amp; Security</strong>, scroll down to <strong>Security</strong>. You'll see <em>&ldquo;Jotter was blocked&hellip;&rdquo;</em> &mdash; click <strong>Open Anyway</strong>, enter your password, then <strong>Open</strong>. Only needed the first time.</div></div>
-        <div class="substep"><div class="substep-arrow">d.</div><div>Or skip b and c with one line in <strong>Terminal</strong>:</div></div>
-        <div style="padding-left:1.5rem;margin:0.3rem 0 0.5rem;"><code>xattr -dr com.apple.quarantine /Applications/Jotter.app</code></div>
-        <div class="substep"><div class="substep-arrow">e.</div><div><strong>Export as PDF</strong> uses Chrome, Edge or Brave if one is installed.</div></div>
+        <div class="substep"><div class="substep-arrow">b.</div><div>Double-click <strong>Jotter</strong> in Applications. macOS asks once whether to open an app downloaded from the internet &mdash; click <strong>Open</strong>.</div></div>
+        <div class="substep"><div class="substep-arrow">c.</div><div><strong>Export as PDF</strong> uses Chrome, Edge or Brave if one is installed.</div></div>
       </div>
     </div>
 
