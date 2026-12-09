@@ -2489,6 +2489,9 @@
   .lms-tab.lms-tab-jotter { color: #2f6fb5; }
   .lms-tab.lms-tab-jotter:hover { color: #4a9cf0; }
   .lms-tab.lms-tab-jotter[aria-selected="true"] { color: #4a9cf0; border-bottom-color: #4a9cf0; }
+  .lms-tab.lms-tab-bridgeburner { color: #1a9a9a; }
+  .lms-tab.lms-tab-bridgeburner:hover { color: #2fe0e0; }
+  .lms-tab.lms-tab-bridgeburner[aria-selected="true"] { color: #2fe0e0; border-bottom-color: #2fe0e0; }
   .lms-panel { display: none; }
   .lms-panel.is-open { display: block; }
   @media (max-width: 640px) {
@@ -2518,6 +2521,7 @@
   <button class="lms-tab" role="tab" id="tabbtn-numbers" aria-controls="tab-numbers" aria-selected="false" onclick="lmsTab('numbers')">NUMBERS</button>
   <button class="lms-tab" role="tab" id="tabbtn-linux" aria-controls="tab-linux" aria-selected="false" onclick="lmsTab('linux')">LINUX</button>
   <button class="lms-tab lms-tab-jotter" role="tab" id="tabbtn-jotter" aria-controls="tab-jotter" aria-selected="false" onclick="lmsTab('jotter')">JOTTER</button>
+  <button class="lms-tab lms-tab-bridgeburner" role="tab" id="tabbtn-bridgeburner" aria-controls="tab-bridgeburner" aria-selected="false" onclick="lmsTab('bridgeburner')">BRIDGE BURNER</button>
   <!-- Not a tab: the game has a page of its own. -->
   <a class="lms-tab lms-tab-out" href="bloodsuckers/">BLOODSUCKERS</a>
 </nav>
@@ -2841,6 +2845,54 @@
       <div class="tldr-step-body">
         <div class="substep"><div class="substep-arrow">a.</div><div><strong>Help &rarr; Check for Updates</strong> fetches newer versions from inside Jotter, so you only download it here once.</div></div>
         <div class="substep"><div class="substep-arrow">b.</div><div>Source code and the manual: <a href="https://github.com/LMSBAND/jotter" target="_blank">github.com/LMSBAND/jotter</a>.</div></div>
+      </div>
+    </div>
+
+  </div>
+</div>
+
+</div>
+<div class="lms-panel" id="tab-bridgeburner" role="tabpanel" aria-labelledby="tabbtn-bridgeburner">
+<!-- ============================================ -->
+<!-- BRIDGE BURNER: PHOTO CULLING -->
+<!-- ============================================ -->
+<div class="tldr">
+  <div class="tldr-header">
+    <div class="tldr-badge">NOT A PLUGIN</div>
+    <div class="tldr-title"><span>BRIDGE BURNER</span></div>
+    <div class="tldr-subtitle">A fast, keyboard-driven photo culler: go through a card of RAW and JPEG with the arrow keys, X to cull, K to keep.<br>No subscription and no catalog. Your photos stay plain files in folders, and edits go to darktable and GIMP.</div>
+    <div style="display:flex;flex-wrap:wrap;gap:0.75rem;justify-content:center;margin-top:1.25rem;">
+      <a class="tldr-toggle" style="text-decoration:none;" href="https://github.com/bleavelle/BridgeBurner/releases/latest/download/BridgeBurner-Setup-x86_64.exe">WINDOWS</a>
+      <a class="tldr-toggle" style="text-decoration:none;" href="https://github.com/bleavelle/BridgeBurner/releases/latest/download/BridgeBurner-x86_64.AppImage">LINUX</a>
+    </div>
+  </div>
+  <div style="color:#8f8f8f;font-size:0.8rem;line-height:1.6;max-width:640px;margin:0 auto 1.5rem;text-align:center;">
+    One download, nothing else to install. darktable, GIMP and FFmpeg are used if you have them (RAW edits, Open in GIMP, GoPro conversion); culling needs none of them. Like LMS Rig it isn't signed with a Microsoft developer certificate, so Windows will warn you the first time.
+  </div>
+  <div class="tldr-steps">
+
+    <div class="tldr-step">
+      <div class="tldr-step-head"><div class="tldr-step-num">&#8862;</div><div class="tldr-step-title">WINDOWS</div></div>
+      <div class="tldr-step-body">
+        <div class="substep"><div class="substep-arrow">a.</div><div>Double-click <code>BridgeBurner-Setup-x86_64.exe</code>. If a blue <em>&ldquo;Windows protected your PC&rdquo;</em> box appears, click <strong>More info</strong> &rarr; <strong>Run anyway</strong>.</div></div>
+        <div class="substep"><div class="substep-arrow">b.</div><div>Follow the installer. Bridge Burner is then in the <strong>Start menu</strong>, with an uninstaller. 64-bit Windows 10 and 11.</div></div>
+      </div>
+    </div>
+
+    <div class="tldr-step">
+      <div class="tldr-step-head"><div class="tldr-step-num">&#9881;</div><div class="tldr-step-title">LINUX</div></div>
+      <div class="tldr-step-body">
+        <div class="substep"><div class="substep-arrow">a.</div><div>Make it runnable, then run it: <code>chmod +x BridgeBurner-x86_64.AppImage &amp;&amp; ./BridgeBurner-x86_64.AppImage</code>. Ubuntu 22.04 or anything newer.</div></div>
+        <div class="substep"><div class="substep-arrow">b.</div><div>AppImage won't start? Get <a href="https://github.com/bleavelle/BridgeBurner/releases/latest/download/BridgeBurner-x86_64.tar.gz">BridgeBurner-x86_64.tar.gz</a> instead, unpack it anywhere and run <code>BridgeBurner/AppRun</code>.</div></div>
+      </div>
+    </div>
+
+    <div class="tldr-step">
+      <div class="tldr-step-head"><div class="tldr-step-num">&#9998;</div><div class="tldr-step-title">AFTER THAT (ALL)</div></div>
+      <div class="tldr-step-body">
+        <div class="substep"><div class="substep-arrow">a.</div><div><strong>Import</strong> a card or a folder, click a photo, and cull with the keyboard: <strong>&larr; &rarr;</strong> to move, <strong>X</strong> cull, <strong>K</strong> keep, <strong>D</strong> darktable, <strong>G</strong> GIMP, <strong>J</strong> a full-size JPEG.</div></div>
+        <div class="substep"><div class="substep-arrow">b.</div><div><strong>Settings &rarr; Check for Updates</strong> fetches newer versions from inside Bridge Burner, so you only download it here once.</div></div>
+        <div class="substep"><div class="substep-arrow">c.</div><div>Source code: <a href="https://github.com/bleavelle/BridgeBurner" target="_blank">github.com/bleavelle/BridgeBurner</a>.</div></div>
       </div>
     </div>
 
