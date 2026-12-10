@@ -2467,7 +2467,6 @@
   /* ---- tab bar ---- */
   .lms-tabs {
     position: sticky; top: 0; z-index: 60;
-    display: flex; flex-wrap: wrap; justify-content: center; gap: 0;
     background: rgba(10,10,10,0.96);
     border-top: 1px solid #1b1b1b; border-bottom: 1px solid #1b1b1b;
     backdrop-filter: blur(6px);
@@ -2492,10 +2491,41 @@
   .lms-tab.lms-tab-bridgeburner { color: #1a9a9a; }
   .lms-tab.lms-tab-bridgeburner:hover { color: #2fe0e0; }
   .lms-tab.lms-tab-bridgeburner[aria-selected="true"] { color: #2fe0e0; border-bottom-color: #2fe0e0; }
+  .lms-tab.lms-tab-audio { color: #b3437d; }
+  .lms-tab.lms-tab-audio:hover { color: #ff6fbd; }
+  .lms-tab.lms-tab-audio[aria-selected="true"] { color: #ff6fbd; border-bottom-color: #ff6fbd; }
+  .lms-tabs-row { display: flex; flex-wrap: wrap; justify-content: center; gap: 0; }
+  /* The audio suite's own sections: a second row that drops in under AUDIO SUITE. */
+  .lms-subtabs {
+    display: flex; flex-wrap: wrap; justify-content: center; gap: 0;
+    max-height: 0; overflow: hidden; opacity: 0; visibility: hidden;
+    border-top: 1px solid transparent;
+    transition: max-height .35s ease, opacity .25s ease, border-color .35s, visibility 0s linear .35s;
+  }
+  .lms-subtabs.is-open {
+    max-height: 14rem; opacity: 1; visibility: visible; border-top-color: #3a1a2b;
+    transition: max-height .35s ease, opacity .25s ease, border-color .35s, visibility 0s;
+  }
+  .lms-subtabs .lms-tab {
+    font-size: 0.7rem; padding: 0.75rem 1.2rem;
+    opacity: 0; transform: translateY(-8px);
+    transition: color .15s, border-color .15s, opacity .3s ease, transform .3s ease;
+  }
+  .lms-subtabs.is-open .lms-tab { opacity: 1; transform: none; }
+  .lms-subtabs.is-open .lms-tab:nth-child(2) { transition-delay: 0s, 0s, .05s, .05s; }
+  .lms-subtabs.is-open .lms-tab:nth-child(3) { transition-delay: 0s, 0s, .10s, .10s; }
+  .lms-subtabs.is-open .lms-tab:nth-child(4) { transition-delay: 0s, 0s, .15s, .15s; }
+  .lms-subtabs.is-open .lms-tab:nth-child(5) { transition-delay: 0s, 0s, .20s, .20s; }
+  .lms-subtabs.is-open .lms-tab:nth-child(6) { transition-delay: 0s, 0s, .25s, .25s; }
+  .lms-subtabs.is-open .lms-tab:nth-child(7) { transition-delay: 0s, 0s, .30s, .30s; }
   .lms-panel { display: none; }
   .lms-panel.is-open { display: block; }
   @media (max-width: 640px) {
     .lms-tab { padding: 0.8rem 0.9rem; font-size: 0.68rem; letter-spacing: 0.08em; }
+    .lms-subtabs .lms-tab { padding: 0.6rem 0.7rem; font-size: 0.62rem; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .lms-subtabs, .lms-subtabs.is-open, .lms-subtabs .lms-tab { transition: none; }
   }
 </style>
 </head>
@@ -2512,18 +2542,24 @@
      in a subtitle, and then pointing at a scroll the tabs replaced was three
      ways of saying the same thing before anyone reached the product. -->
 
-<nav class="lms-tabs" role="tablist" aria-label="Sections">
-  <button class="lms-tab" role="tab" id="tabbtn-start" aria-controls="tab-start" aria-selected="true" onclick="lmsTab('start')">INSTALL</button>
-  <button class="lms-tab" role="tab" id="tabbtn-suite" aria-controls="tab-suite" aria-selected="false" onclick="lmsTab('suite')">THE SUITE</button>
-  <button class="lms-tab" role="tab" id="tabbtn-why" aria-controls="tab-why" aria-selected="false" onclick="lmsTab('why')">WHY</button>
-  <button class="lms-tab" role="tab" id="tabbtn-demo" aria-controls="tab-demo" aria-selected="false" onclick="lmsTab('demo')">DEMO</button>
-  <button class="lms-tab" role="tab" id="tabbtn-core" aria-controls="tab-core" aria-selected="false" onclick="lmsTab('core')">THE CORE</button>
-  <button class="lms-tab" role="tab" id="tabbtn-numbers" aria-controls="tab-numbers" aria-selected="false" onclick="lmsTab('numbers')">NUMBERS</button>
-  <button class="lms-tab" role="tab" id="tabbtn-linux" aria-controls="tab-linux" aria-selected="false" onclick="lmsTab('linux')">LINUX</button>
-  <button class="lms-tab lms-tab-jotter" role="tab" id="tabbtn-jotter" aria-controls="tab-jotter" aria-selected="false" onclick="lmsTab('jotter')">JOTTER</button>
-  <button class="lms-tab lms-tab-bridgeburner" role="tab" id="tabbtn-bridgeburner" aria-controls="tab-bridgeburner" aria-selected="false" onclick="lmsTab('bridgeburner')">BRIDGE BURNER</button>
-  <!-- Not a tab: the game has a page of its own. -->
-  <a class="lms-tab lms-tab-out" href="bloodsuckers/">BLOODSUCKERS</a>
+<nav class="lms-tabs" aria-label="Sections">
+  <div class="lms-tabs-row" role="tablist" aria-label="Programs">
+    <button class="lms-tab lms-tab-audio" role="tab" id="tabbtn-audio" aria-controls="lms-subtabs" aria-selected="true" onclick="lmsTab('audio')">AUDIO SUITE</button>
+    <button class="lms-tab lms-tab-jotter" role="tab" id="tabbtn-jotter" aria-controls="tab-jotter" aria-selected="false" onclick="lmsTab('jotter')">JOTTER</button>
+    <button class="lms-tab lms-tab-bridgeburner" role="tab" id="tabbtn-bridgeburner" aria-controls="tab-bridgeburner" aria-selected="false" onclick="lmsTab('bridgeburner')">BRIDGE BURNER</button>
+    <!-- Not a tab: the game has a page of its own. -->
+    <a class="lms-tab lms-tab-out" href="bloodsuckers/">BLOODSUCKERS</a>
+  </div>
+  <!-- The audio suite's sections: they drop in when AUDIO SUITE is the tab. -->
+  <div class="lms-subtabs is-open" id="lms-subtabs" role="tablist" aria-label="Audio Suite">
+    <button class="lms-tab" role="tab" id="tabbtn-start" aria-controls="tab-start" aria-selected="true" onclick="lmsTab('start')">INSTALL</button>
+    <button class="lms-tab" role="tab" id="tabbtn-suite" aria-controls="tab-suite" aria-selected="false" onclick="lmsTab('suite')">THE SUITE</button>
+    <button class="lms-tab" role="tab" id="tabbtn-why" aria-controls="tab-why" aria-selected="false" onclick="lmsTab('why')">WHY</button>
+    <button class="lms-tab" role="tab" id="tabbtn-demo" aria-controls="tab-demo" aria-selected="false" onclick="lmsTab('demo')">DEMO</button>
+    <button class="lms-tab" role="tab" id="tabbtn-core" aria-controls="tab-core" aria-selected="false" onclick="lmsTab('core')">THE CORE</button>
+    <button class="lms-tab" role="tab" id="tabbtn-numbers" aria-controls="tab-numbers" aria-selected="false" onclick="lmsTab('numbers')">NUMBERS</button>
+    <button class="lms-tab" role="tab" id="tabbtn-linux" aria-controls="tab-linux" aria-selected="false" onclick="lmsTab('linux')">LINUX</button>
+  </div>
 </nav>
 <div class="lms-panel is-open" id="tab-start" role="tabpanel" aria-labelledby="tabbtn-start">
 <!-- ============================================ -->
@@ -4375,20 +4411,28 @@ function gmemSelect(idx) {
 // Tabs. Panels are display:none rather than removed, so every interactive keeps
 // its DOM and its listeners -- the amp demo's animation loop just runs against
 // a hidden panel until you come back to it.
+// AUDIO SUITE is a tab whose sections are a row of tabs of their own: it opens
+// that row, at the section last looked at.
+var lmsAudio = ['start', 'suite', 'why', 'demo', 'core', 'numbers', 'linux'];
+var lmsAudioLast = 'start';
 function lmsTab(id) {
+  if (id === 'audio') id = lmsAudioLast;
+  var audio = lmsAudio.indexOf(id) >= 0;
+  if (audio) lmsAudioLast = id;
   document.querySelectorAll('.lms-panel').forEach(function (p) {
     p.classList.toggle('is-open', p.id === 'tab-' + id);
   });
-  document.querySelectorAll('.lms-tab').forEach(function (b) {
-    b.setAttribute('aria-selected', String(b.id === 'tabbtn-' + id));
+  document.querySelectorAll('.lms-tab[role="tab"]').forEach(function (b) {
+    b.setAttribute('aria-selected', String(b.id === 'tabbtn-' + id || (audio && b.id === 'tabbtn-audio')));
   });
+  document.getElementById('lms-subtabs').classList.toggle('is-open', audio);
   if (history.replaceState) history.replaceState(null, '', '#' + id);
   var bar = document.querySelector('.lms-tabs');
   if (bar && bar.getBoundingClientRect().top < 0) bar.scrollIntoView();
 }
 (function () {
   var h = (location.hash || '').replace('#', '');
-  if (h && document.getElementById('tab-' + h)) lmsTab(h);
+  if (h && (h === 'audio' || document.getElementById('tab-' + h))) lmsTab(h);
 })();
 </script>
 </body>
