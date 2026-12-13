@@ -2970,20 +2970,38 @@
     <div class="tldr-title"><span>EVERYTHINGER</span></div>
     <div class="tldr-subtitle">A player that is also a keyboard, a converter and an aux. Plays everything, through the LMS effects.<br>Loop any stretch and drag it, A/B two tracks at the same sample, export the loop as many times as you want, take notes against the clock.</div>
     <div style="display:flex;flex-wrap:wrap;gap:0.75rem;justify-content:center;margin-top:1.25rem;">
+      <a class="tldr-toggle" style="text-decoration:none;" href="https://github.com/LMSBAND/everythinger-releases/releases/latest/download/Everythinger-arm64.dmg">MACOS</a>
+      <a class="tldr-toggle" style="text-decoration:none;" href="https://github.com/LMSBAND/everythinger-releases/releases/latest/download/Everythinger-Setup-x86_64.exe">WINDOWS</a>
       <a class="tldr-toggle" style="text-decoration:none;" href="https://github.com/LMSBAND/everythinger-releases/releases/latest/download/Everythinger-x86_64.AppImage">LINUX</a>
     </div>
   </div>
   <img src="everythinger.jpg" alt="Everythinger: a song loaded, a loop on the waveform, the playlist" loading="lazy" style="display:block;width:100%;max-width:960px;margin:0 auto 1.5rem;border:1px solid #333;border-radius:6px;">
   <div style="color:#8f8f8f;font-size:0.8rem;line-height:1.6;max-width:640px;margin:0 auto 1.5rem;text-align:center;">
-    Free to download and use. Linux only for now. Everythinger is <strong>not open source</strong>, and neither is lmscodec, the <code>.lms</code> codec inside it: a whole song at 64&nbsp;kbps that sounds like the master. Everything else the suite makes stays open source.
+    Free to download and use. Everythinger is <strong>not open source</strong>, and neither is lmscodec, the <code>.lms</code> codec inside it: a whole song at 64&nbsp;kbps that sounds like the master. Everything else the suite makes stays open source. Video plays through the <a href="https://www.videolan.org/" target="_blank">VLC</a> you have installed; everything else works without it. Not signed with an Apple or Microsoft certificate, so your computer warns you the first time.
   </div>
   <div class="tldr-steps">
+
+    <div class="tldr-step">
+      <div class="tldr-step-head"><div class="tldr-step-num">&#8984;</div><div class="tldr-step-title">MACOS</div></div>
+      <div class="tldr-step-body">
+        <div class="substep"><div class="substep-arrow">a.</div><div>Double-click <code>Everythinger-arm64.dmg</code> and drag <strong>Everythinger</strong> onto <strong>Applications</strong>. Apple-silicon Macs (M1 and later).</div></div>
+        <div class="substep"><div class="substep-arrow">b.</div><div>The first time: right-click Everythinger &rarr; <strong>Open</strong> &rarr; <strong>Open</strong>. On macOS 15 and newer: <strong>System Settings &rarr; Privacy &amp; Security &rarr; Open Anyway</strong>.</div></div>
+      </div>
+    </div>
+
+    <div class="tldr-step">
+      <div class="tldr-step-head"><div class="tldr-step-num">&#8862;</div><div class="tldr-step-title">WINDOWS</div></div>
+      <div class="tldr-step-body">
+        <div class="substep"><div class="substep-arrow">a.</div><div>Double-click <code>Everythinger-Setup-x86_64.exe</code>. If a blue <em>&ldquo;Windows protected your PC&rdquo;</em> box appears, click <strong>More info</strong> &rarr; <strong>Run anyway</strong>.</div></div>
+        <div class="substep"><div class="substep-arrow">b.</div><div>Follow the installer: Everythinger is then in the <strong>Start menu</strong>, with an uninstaller. FFmpeg comes with it. 64-bit Windows 10 and 11.</div></div>
+      </div>
+    </div>
 
     <div class="tldr-step">
       <div class="tldr-step-head"><div class="tldr-step-num">&#9881;</div><div class="tldr-step-title">LINUX</div></div>
       <div class="tldr-step-body">
         <div class="substep"><div class="substep-arrow">a.</div><div>Make it runnable, then run it: <code>chmod +x Everythinger-x86_64.AppImage &amp;&amp; ./Everythinger-x86_64.AppImage</code>. Ubuntu 22.04 or anything newer.</div></div>
-        <div class="substep"><div class="substep-arrow">b.</div><div>It uses the <strong>VLC</strong> and <strong>FFmpeg</strong> you have: <code>sudo apt install vlc ffmpeg</code> if you don't. PipeWire or PulseAudio for the aux.</div></div>
+        <div class="substep"><div class="substep-arrow">b.</div><div>It uses the <strong>FFmpeg</strong> (and, for video, the <strong>VLC</strong>) you have: <code>sudo apt install vlc ffmpeg</code> if you don't. PipeWire or PulseAudio for the aux.</div></div>
       </div>
     </div>
 
@@ -2991,7 +3009,7 @@
       <div class="tldr-step-head"><div class="tldr-step-num">&#9835;</div><div class="tldr-step-title">WHAT IT DOES</div></div>
       <div class="tldr-step-body">
         <div class="substep"><div class="substep-arrow">a.</div><div><strong>Play</strong> anything, gapless loops, side by side A/B with matched levels, a waveform timeline you can pop out, playlists and favourites.</div></div>
-        <div class="substep"><div class="substep-arrow">b.</div><div><strong>Convert</strong> to anything, <code>.lms</code> included. <strong>The Aux</strong>: run your computer's sound through the effects. MIDI in, and Mackie Control surfaces.</div></div>
+        <div class="substep"><div class="substep-arrow">b.</div><div><strong>Convert</strong> to anything, <code>.lms</code> included. <strong>The Aux</strong>: run your computer's sound through the effects (Linux, and the Mac with BlackHole). MIDI in, and Mackie Control surfaces.</div></div>
         <div class="substep"><div class="substep-arrow">c.</div><div><strong>Notice &rarr; Check for Updates</strong> fetches newer versions from inside Everythinger, so you only download it here once.</div></div>
       </div>
     </div>
